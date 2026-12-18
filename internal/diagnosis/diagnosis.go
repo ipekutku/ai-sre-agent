@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"regexp"
 )
 
@@ -30,6 +32,9 @@ type Evidence struct {
 	// Source is where the observation came from, e.g. "prometheus".
 	Source      string `json:"source"`
 	Observation string `json:"observation"`
+	Tool        string `json:"tool"`
+	Claim
+	Citation Citation `json:"citation"`
 }
 
 var codePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
@@ -43,7 +48,7 @@ func Parse(data []byte) (Diagnosis, error) {
 	if err := dec.Decode(&d); err != nil {
 		return Diagnosis{}, fmt.Errorf("decode diagnosis: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return Diagnosis{}, errors.New("decode diagnosis: unexpected data after JSON object")
 	}
 	if err := d.Validate(); err != nil {
@@ -67,15 +72,15 @@ func (d Diagnosis) Validate() error {
 	if d.RootCause.Summary == "" {
 		errs = append(errs, errors.New("root_cause.summary is required"))
 	}
-	if d.Confidence < 0 || d.Confidence > 1 {
+	if math.IsNaN(d.Confidence) || d.Confidence < 0 || d.Confidence > 1 {
 		errs = append(errs, fmt.Errorf("confidence must be in [0, 1], got %v", d.Confidence))
 	}
 	if len(d.Evidence) == 0 {
 		errs = append(errs, errors.New("at least one evidence item is required"))
 	}
 	for i, e := range d.Evidence {
-		if e.Source == "" || e.Observation == "" {
-			errs = append(errs, fmt.Errorf("evidence[%d]: source and observation are required", i))
+		if err := e.validate(); err != nil {
+			errs = append(errs, fmt.Errorf("evidence[%d]: %w", i, err))
 		}
 	}
 	for i, a := range d.RecommendedActions {

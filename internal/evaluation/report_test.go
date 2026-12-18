@@ -19,6 +19,7 @@ import (
 	"github.com/ipekutku/ai-sre-agent/internal/llm"
 	"github.com/ipekutku/ai-sre-agent/internal/runner"
 	"github.com/ipekutku/ai-sre-agent/internal/scenarios"
+	"github.com/ipekutku/ai-sre-agent/internal/tools"
 )
 
 var updateReportGoldens = flag.Bool("update-report-goldens", false, "regenerate evaluation report fixtures")
@@ -42,21 +43,34 @@ func TestSuiteReport(t *testing.T) {
 		},
 	}
 	sc := scenarios.Scenario{ID: "latency", Incident: incident.Incident{IncidentID: "inc-001"}}
-	gt := GroundTruth{ExpectedRootCause: ExpectedRootCause{Code: "INVENTORY_DOWNSTREAM_LATENCY"}}
+	item := metricEvidence(1, diagnosis.InventoryService, diagnosis.ServerLatency, diagnosis.Elevated)
+	item.Observation = "private evidence"
+	unresolved := item
+	unresolved.Citation.ToolCallSeq = 2
+	missing := EvidenceRequirement{Claim: diagnosis.Claim{
+		Service: diagnosis.CheckoutService, Signal: diagnosis.DependencyLatency, Finding: diagnosis.Elevated,
+	}, Unit: "seconds", Threshold: new(0.5)}
+	gt := GroundTruth{
+		ExpectedRootCause: ExpectedRootCause{Code: "INVENTORY_DOWNSTREAM_LATENCY"},
+		RequiredEvidence:  []EvidenceRequirement{{Claim: item.Claim, Unit: "seconds", Threshold: new(0.5)}, missing},
+	}
 	valid := diagnosis.Diagnosis{
 		IncidentID: sc.Incident.IncidentID,
 		RootCause:  diagnosis.RootCause{Code: gt.ExpectedRootCause.Code, Summary: "private diagnosis text"},
-		Confidence: 0.9, Evidence: []diagnosis.Evidence{{Source: "prometheus", Observation: "private evidence"}},
+		Confidence: 0.9, Evidence: []diagnosis.Evidence{item, unresolved},
 	}
 	first := EvaluateRun(1, sc, gt, runner.RunRecord{
-		InvestigationStarted: true,
+		InvestigationStarted: true, FaultAppliedAt: faultTime,
 		Result: agent.Result{
 			Diagnosis: valid,
 			Stats: agent.Stats{
 				Models: []string{"served-z"}, Duration: 2 * time.Second, LLMRequests: 2,
 				ToolCalls: 2, Usage: llm.Usage{InputTokens: 200, OutputTokens: 40, CostKnown: true, CostUSD: 0.03},
 			},
-			ToolCalls: []agent.ToolCall{{Output: json.RawMessage(`{"private_tool_output":true}`)}},
+			ToolCalls: []agent.ToolCall{
+				recordedCall(t, 1, item.Tool, metricOutput(item.Service, item.Signal, "0.8", 45*time.Second)),
+				{Seq: 2, Tool: "query_logs", ErrorCode: tools.ErrExecutionFailed, Output: json.RawMessage(`{"private_tool_output":true}`)},
+			},
 		},
 	})
 	second := EvaluateRun(2, sc, gt, runner.RunRecord{
@@ -81,6 +95,11 @@ func TestSuiteReport(t *testing.T) {
 		*a.MedianDurationMS != 4000 || *a.P90DurationMS != 5600 {
 		t.Errorf("incorrect scores: %+v", a)
 	}
+	if a.StrictPasses != 0 || *a.StrictPassRate != 0 || *a.Evidence.ProvenanceCoverage != 0.5 ||
+		*a.Evidence.Correctness != 0.5 || *a.Evidence.Completeness != 0.5 || len(first.Investigation.Evidence.Issues) != 1 {
+		t.Errorf("incorrect aggregate evidence: %+v", a.Evidence)
+	}
+
 	if !a.Cost.Partial || a.Cost.KnownRuns != 1 || a.Cost.UnknownRuns != 1 ||
 		a.Cost.TotalUSD != nil || a.Cost.MeanUSD != nil || *a.Cost.KnownSubtotalUSD != 0.03 || *a.Cost.MeanKnownOnlyUSD != 0.03 {
 		t.Errorf("incorrect mixed costs: %+v", a.Cost)
@@ -99,6 +118,29 @@ func TestSuiteReport(t *testing.T) {
 	}
 	assertGolden(t, "evaluation.json", append(data, '\n'))
 	assertGolden(t, "evaluation.md", md.Bytes())
+}
+
+func TestAggregateEvidencePoolsValidDiagnoses(t *testing.T) {
+	sc, gt := loadRepoScenario(t)
+	d := correctDiagnosis()
+	item := d.Evidence[0]
+	record := runner.RunRecord{InvestigationStarted: true, FaultAppliedAt: faultTime, Result: agent.Result{
+		Diagnosis: d,
+		ToolCalls: []agent.ToolCall{recordedCall(t, 1, item.Tool, metricOutput(item.Service, item.Signal, "0.8", 45*time.Second))},
+	}}
+	correct := EvaluateRun(1, sc, gt, record)
+	record.Result.Diagnosis.RootCause.Code = "INVENTORY_ERRORS"
+	wrong := EvaluateRun(2, sc, gt, record)
+	record.Result.Diagnosis.Confidence = -1
+	invalid := EvaluateRun(3, sc, gt, record)
+
+	a := aggregate(3, []Run{correct, wrong, invalid})
+	if a.Correct != 1 || a.ValidDiagnoses != 2 || a.Outcomes[OutcomeIncorrect] != 1 || a.Outcomes[OutcomeInvalidDiagnosis] != 1 {
+		t.Fatalf("outcomes = %+v", a)
+	}
+	if e := a.Evidence; e.Items != 2 || e.Resolved != 2 || e.Correct != 2 || e.Required != 4 || e.Established != 2 {
+		t.Errorf("pooled evidence = %+v", e)
+	}
 }
 
 func assertGolden(t *testing.T, name string, got []byte) {
@@ -127,7 +169,7 @@ func TestOutcomeClassification(t *testing.T) {
 	wrong := diagnosis.Diagnosis{
 		IncidentID: sc.Incident.IncidentID,
 		RootCause:  diagnosis.RootCause{Code: "INVENTORY_UNAVAILABLE", Summary: "unavailable"},
-		Evidence:   []diagnosis.Evidence{{Source: "logs", Observation: "request failed"}},
+		Evidence:   []diagnosis.Evidence{{Source: "logs", Observation: "request failed", Tool: "query_logs", Claim: diagnosis.Claim{Service: diagnosis.CheckoutService, Signal: diagnosis.ServerErrors, Finding: diagnosis.Elevated}, Citation: diagnosis.Citation{ToolCallSeq: 1, ItemIndex: new(0)}}},
 	}
 	wrongIncident := wrong
 	wrongIncident.IncidentID = "another-incident"
@@ -169,6 +211,7 @@ func TestMarkdownCellEscapesTableContent(t *testing.T) {
 func TestCoverageAndCostEdges(t *testing.T) {
 	empty := aggregate(2, []Run{{SetupFailed: true}})
 	if empty.Accuracy != nil || empty.AccuracyWilson95 != nil || empty.SuccessRate != nil ||
+		empty.StrictPassRate != nil || empty.StrictPassWilson95 != nil ||
 		empty.MeanToolCalls != nil || empty.P90DurationMS != nil || empty.Cost.TotalUSD != nil {
 		t.Errorf("empty sample produced a metric: %+v", empty)
 	}

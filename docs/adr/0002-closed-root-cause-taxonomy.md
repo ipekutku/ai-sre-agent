@@ -49,3 +49,8 @@ versus `INVENTORY_DOWNSTREAM_LATENCY` differ only in inventory-api's own server 
   its callers". `INVENTORY_ERRORS` and `INVENTORY_UNAVAILABLE` remain the wrong answers, and
   ruling them out needs evidence: inventory-api is healthy and answers late rather than with
   errors. The description is part of every scenario's prompt, so all scenarios were re-run.
+- 2026-12-18: Milestone 3 retains the closed taxonomy for comparable root-cause accuracy and
+  adds a strict pass based on deterministic evidence checks. In `inventory-timeout`, strict
+  pass requires elevated latency at both inventory's server and checkout's client. Inventory's
+  server latency distinguishes downstream slowness from network delay. The expanded incident
+  catalog can revisit code coverage as new scenarios land. See [ADR 0006](0006-deterministic-evidence-evaluation.md).

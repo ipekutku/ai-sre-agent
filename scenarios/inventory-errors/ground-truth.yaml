@@ -1,3 +1,14 @@
 # Read by the evaluator only. Must never be given to the investigation agent.
 expected_root_cause:
   code: INVENTORY_ERRORS
+required_evidence:
+  - service: inventory-api
+    signal: server_errors
+    finding: elevated
+    unit: ratio
+    threshold: 0.2
+  - service: checkout-api
+    signal: dependency_errors
+    finding: elevated
+    unit: ratio
+    threshold: 0.2

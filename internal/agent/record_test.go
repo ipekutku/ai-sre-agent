@@ -52,7 +52,7 @@ func TestInvestigationRecordsDispatchedCalls(t *testing.T) {
 		toolCall(use("2", "inspect_service", ` {"a":1,"b":2} `),
 			use("3", "inspect_service", `{"n":9007199254740992}`),
 			use("4", "inspect_service", `{"n":9007199254740993}`)),
-		toolCall(use("5", submitToolName, validSubmission), use("6", "inspect_service", `{}`)),
+		toolCall(use("5", "inspect_service", `{}`), use("6", submitToolName, validSubmission), use("7", "inspect_service", `{}`)),
 	}}
 	a, tool := newAgent(t, client, Config{})
 	start := time.Now()
@@ -61,11 +61,12 @@ func TestInvestigationRecordsDispatchedCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tool.calls != 4 || res.Stats.ToolCalls != 4 || len(res.ToolCalls) != 4 || res.Stats.DuplicateToolCalls != 1 {
+	if tool.calls != 5 || res.Stats.ToolCalls != 5 || len(res.ToolCalls) != 5 || res.Stats.DuplicateToolCalls != 1 {
 		t.Fatalf("calls = %d, stats = %+v, record = %+v", tool.calls, res.Stats, res.ToolCalls)
 	}
+	wantRequests := []int{1, 2, 2, 2, res.Stats.LLMRequests}
 	for i, call := range res.ToolCalls {
-		if call.Seq != i+1 || call.Tool != "inspect_service" || call.ErrorCode != "" || call.Duration <= 0 {
+		if call.Seq != i+1 || call.Tool != "inspect_service" || call.ErrorCode != "" || call.Duration <= 0 || call.LLMRequest != wantRequests[i] {
 			t.Errorf("call %d = %+v", i, call)
 		}
 		if call.StartedAt.Before(start) || call.StartedAt.After(end) || call.StartedAt.Location() != time.UTC {
@@ -78,8 +79,8 @@ func TestInvestigationRecordsDispatchedCalls(t *testing.T) {
 	if string(res.ToolCalls[1].Input) != ` {"a":1,"b":2} ` {
 		t.Errorf("record must retain raw input, got %s", res.ToolCalls[1].Input)
 	}
-	// Output sent to the model is unchanged: no sequence or record metadata.
-	if got := client.requests[1].Messages[2].Content[0].Text; got != string(res.ToolCalls[0].Output) {
+	// The envelope adds the sequence and preserves the recorded payload.
+	if got := client.requests[1].Messages[2].Content[0].Text; got != `{"tool_call_seq":1,"result":`+string(res.ToolCalls[0].Output)+`}` {
 		t.Errorf("model output = %s, recorded output = %s", got, res.ToolCalls[0].Output)
 	}
 	// All repeated calls execute normally; each returns its own output.
@@ -263,6 +264,10 @@ func TestToolCallRecordCapturesRegistryFailures(t *testing.T) {
 		{"output too large", tools.Options{MaxOutputBytes: 16},
 			func(context.Context, json.RawMessage) (any, error) { return strings.Repeat("x", 64), nil },
 			tools.ErrOutputTooLarge},
+		{"not found", tools.Options{},
+			func(context.Context, json.RawMessage) (any, error) {
+				return nil, &tools.Error{Code: tools.ErrNotFound, Message: "trace not found"}
+			}, tools.ErrNotFound},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			fixture := &recordTool{call: tt.call}

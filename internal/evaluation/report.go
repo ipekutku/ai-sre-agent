@@ -12,7 +12,7 @@ import (
 	"github.com/ipekutku/ai-sre-agent/internal/scenarios"
 )
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 type Metadata struct {
 	StartedAt           time.Time               `json:"started_at"`
@@ -84,14 +84,16 @@ const (
 )
 
 type Investigation struct {
-	Outcome           Outcome  `json:"outcome"`
-	ExpectedRootCause string   `json:"expected_root_cause"`
-	ActualRootCause   string   `json:"actual_root_cause,omitempty"`
-	ValidDiagnosis    bool     `json:"valid_diagnosis"`
-	DurationMS        float64  `json:"duration_ms"`
-	Models            []string `json:"serving_models"`
-	TraceID           string   `json:"trace_id,omitempty"`
-	CostUSD           *float64 `json:"cost_usd"`
+	Outcome           Outcome        `json:"outcome"`
+	ExpectedRootCause string         `json:"expected_root_cause"`
+	ActualRootCause   string         `json:"actual_root_cause,omitempty"`
+	ValidDiagnosis    bool           `json:"valid_diagnosis"`
+	StrictPass        bool           `json:"strict_pass"`
+	Evidence          *EvidenceScore `json:"evidence"`
+	DurationMS        float64        `json:"duration_ms"`
+	Models            []string       `json:"serving_models"`
+	TraceID           string         `json:"trace_id,omitempty"`
+	CostUSD           *float64       `json:"cost_usd"`
 	Counters
 }
 
@@ -138,9 +140,11 @@ func EvaluateRun(number int, sc scenarios.Scenario, gt GroundTruth, record runne
 		inv.CostUSD = &stats.Usage.CostUSD
 	}
 	if record.InvestigationError == nil {
-		result := Evaluate(sc, gt, record.Result.Diagnosis)
+		result := Evaluate(sc, gt, record)
 		inv.ActualRootCause = result.Actual
 		inv.ValidDiagnosis = result.Valid
+		inv.StrictPass = result.StrictPass
+		inv.Evidence = result.Evidence
 		switch {
 		case result.Pass:
 			inv.Outcome = OutcomeCorrect

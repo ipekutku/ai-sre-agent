@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/ipekutku/ai-sre-agent/internal/diagnosis"
 )
 
 const (
@@ -51,7 +53,11 @@ func NewQueryMetrics(baseURL string, httpClient *http.Client) (*QueryMetrics, er
 func (*QueryMetrics) Name() string { return "query_metrics" }
 
 func (*QueryMetrics) Description() string {
-	return `Run a read-only PromQL query against Prometheus.
+	return `Read metrics from Prometheus. Specify either a standard measurement (service and signal)
+or a custom read-only PromQL query. Standard measurements preserve the service job label.
+Latency measurements return p95 in seconds. Error measurements return the failed fraction
+(5xx for server errors, 5xx or transport errors for dependency errors), and availability
+returns the up scrape value (0 or 1). Latency and error measurements use 30 seconds of data.
 
 Without range_minutes, runs an instant query at the current time. With range_minutes, returns
 values over the last N minutes (at most ` + strconv.Itoa(maxPointsPerSeries) + ` points per series).
@@ -68,25 +74,37 @@ Example: histogram_quantile(0.95, sum by (le) (rate(http_server_request_duration
 }
 
 func (*QueryMetrics) InputSchema() json.RawMessage {
+	signals, _ := json.Marshal(measurementSignals)
+	services, _ := json.Marshal(diagnosis.Services())
 	return json.RawMessage(`{
   "type": "object",
   "properties": {
     "query": {"type": "string", "description": "PromQL expression", "maxLength": ` + strconv.Itoa(maxQueryLength) + `},
+    "measurement": {
+      "type": "object",
+      "properties": {
+        "service": {"type": "string", "enum": ` + string(services) + `},
+        "signal": {"type": "string", "enum": ` + string(signals) + `}
+      },
+      "required": ["service", "signal"],
+      "additionalProperties": false
+    },
     "range_minutes": {"type": "integer", "minimum": 1, "maximum": ` + strconv.Itoa(maxRangeMinutes) + `, "description": "If set, return values over the last N minutes instead of the current value"}
   },
-  "required": ["query"],
   "additionalProperties": false
 }`)
 }
 
 type queryMetricsInput struct {
-	Query        string `json:"query"`
-	RangeMinutes int    `json:"range_minutes"`
+	Query        string       `json:"query"`
+	Measurement  *Measurement `json:"measurement"`
+	RangeMinutes int          `json:"range_minutes"`
 }
 
 // MetricResult is the output of query_metrics.
 type MetricResult struct {
-	ResultType string `json:"result_type"`
+	ResultType  string       `json:"result_type"`
+	Measurement *Measurement `json:"measurement,omitempty"`
 	// Series holds vector and matrix results, sorted by labels.
 	Series []Series `json:"series,omitempty"`
 	// Scalar holds scalar and string results.
@@ -117,14 +135,24 @@ func (q *QueryMetrics) Call(ctx context.Context, raw json.RawMessage) (any, erro
 	if err := decodeInput(raw, &in); err != nil {
 		return nil, err
 	}
-	if err := validateQuery(in.Query); err != nil {
+	query := in.Query
+	if in.Measurement != nil {
+		if query != "" {
+			return nil, InvalidInput("provide either query or measurement")
+		}
+		var err error
+		query, err = in.Measurement.query()
+		if err != nil {
+			return nil, err
+		}
+	} else if err := validateQuery(query); err != nil {
 		return nil, err
 	}
 	if in.RangeMinutes < 0 || in.RangeMinutes > maxRangeMinutes {
 		return nil, InvalidInput("range_minutes must be between 1 and %d", maxRangeMinutes)
 	}
 
-	form := url.Values{"query": {in.Query}}
+	form := url.Values{"query": {query}}
 	// Ask Prometheus to stop evaluating shortly before our own deadline.
 	if dl, ok := ctx.Deadline(); ok {
 		if remaining := time.Until(dl) - 500*time.Millisecond; remaining > 0 {
@@ -158,6 +186,7 @@ func (q *QueryMetrics) Call(ctx context.Context, raw json.RawMessage) (any, erro
 		return nil, fmt.Errorf("decode prometheus result: %w", err)
 	}
 	res.Warnings = resp.Warnings
+	res.Measurement = in.Measurement
 	return res, nil
 }
 
@@ -308,7 +337,7 @@ func (p promSample) sample() (Sample, error) {
 	}
 	sec, frac := math.Modf(ts)
 	t := time.Unix(int64(sec), int64(frac*1e9)).UTC()
-	return Sample{Time: t.Format(time.RFC3339), Value: val}, nil
+	return Sample{Time: t.Format(time.RFC3339Nano), Value: val}, nil
 }
 
 // truncateSeries sorts series by labels (for deterministic output) and keeps

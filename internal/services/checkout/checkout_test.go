@@ -1,14 +1,17 @@
 package checkout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/ipekutku/ai-sre-agent/internal/services/inventory"
 )
@@ -113,5 +116,62 @@ func TestRoutes(t *testing.T) {
 				t.Errorf("inventory called %d times, want 0", inv.callCnt)
 			}
 		})
+	}
+}
+
+func TestCheckoutLogsTimeoutKind(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		err        error
+	}{
+		{name: "deadline", kind: "timeout", err: fmt.Errorf("call dependency: %w", context.DeadlineExceeded)},
+		{name: "cancelled", err: context.Canceled},
+		{name: "upstream HTTP error", err: errors.New("inventory-api returned status 500")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&log, nil))
+			rec := httptest.NewRecorder()
+			NewHandler(logger, &fakeInventory{err: tc.err}).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/checkout", nil))
+			var entry struct {
+				Message string `json:"msg"`
+				Kind    string `json:"error_kind"`
+			}
+			if err := json.NewDecoder(&log).Decode(&entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Message != "inventory lookup failed" || entry.Kind != tc.kind || rec.Code != http.StatusBadGateway {
+				t.Errorf("log = %+v, status = %d", entry, rec.Code)
+			}
+		})
+	}
+}
+
+func TestCheckoutLogsHTTPClientTimeout(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+
+	var log bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&log, nil))
+	client := NewInventoryClient(srv.URL, &http.Client{Timeout: 50 * time.Millisecond})
+	rec := httptest.NewRecorder()
+	NewHandler(logger, client).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/checkout", nil))
+
+	var entry struct {
+		Message string `json:"msg"`
+		Kind    string `json:"error_kind"`
+	}
+	if err := json.NewDecoder(&log).Decode(&entry); err != nil {
+		t.Fatal(err)
+	}
+	if entry.Message != "inventory lookup failed" || entry.Kind != "timeout" || rec.Code != http.StatusBadGateway {
+		t.Errorf("log = %+v, status = %d", entry, rec.Code)
 	}
 }

@@ -97,7 +97,7 @@ func TestSuiteStopsAndPersistsPartialResults(t *testing.T) {
 	valid := diagnosis.Diagnosis{
 		IncidentID: sc.Incident.IncidentID,
 		RootCause:  diagnosis.RootCause{Code: gt.ExpectedRootCause.Code, Summary: "slow"},
-		Evidence:   []diagnosis.Evidence{{Source: "prometheus", Observation: "elevated"}},
+		Evidence:   []diagnosis.Evidence{{Source: "prometheus", Observation: "elevated", Tool: "query_metrics", Claim: diagnosis.Claim{Service: diagnosis.InventoryService, Signal: diagnosis.ServerLatency, Finding: diagnosis.Elevated}, Citation: diagnosis.Citation{ToolCallSeq: 1, ItemIndex: new(0), SampleIndex: new(0)}}},
 	}
 	lifecycleErr := errors.New("infrastructure error")
 	for _, tc := range []struct {
@@ -147,7 +147,7 @@ func TestSuiteStopsAndPersistsPartialResults(t *testing.T) {
 			}
 			report := readSuiteReport(t, dir)
 			a := report.Overall
-			if report.SchemaVersion != 1 || report.Complete || report.StopReason != tc.stop ||
+			if report.SchemaVersion != evaluation.SchemaVersion || report.Complete || report.StopReason != tc.stop ||
 				a.Completed != 1 || a.Attempted != 2 || a.Unattempted != 1 {
 				t.Fatalf("incorrect partial report: %+v", report)
 			}

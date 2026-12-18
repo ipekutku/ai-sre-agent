@@ -9,16 +9,17 @@ import (
 )
 
 // ToolCall describes one registry dispatch. Payloads are owned snapshots of
-// the raw input and the registry's size-limited output, not new model context
-// or exported telemetry. Output is nil on failure; ErrorCode is empty on success.
+// the raw input and the registry's size-limited output. Output is nil on failure;
+// ErrorCode is empty on success.
 type ToolCall struct {
-	Seq       int
-	Tool      string
-	StartedAt time.Time
-	Input     json.RawMessage
-	Output    json.RawMessage
-	ErrorCode tools.ErrorCode
-	Duration  time.Duration
+	Seq        int
+	LLMRequest int
+	Tool       string
+	StartedAt  time.Time
+	Input      json.RawMessage
+	Output     json.RawMessage
+	ErrorCode  tools.ErrorCode
+	Duration   time.Duration
 }
 
 type toolCallKey struct {
@@ -26,20 +27,21 @@ type toolCallKey struct {
 	input string
 }
 
-func (r *Result) recordToolCall(name string, input json.RawMessage, started time.Time, result tools.Result, seen map[toolCallKey]struct{}) {
+func (r *Result) recordToolCall(name string, input json.RawMessage, started time.Time, result tools.Result, seen map[toolCallKey]struct{}) int {
 	key := toolCallKey{tool: name, input: canonicalInput(input)}
 	if _, exists := seen[key]; exists {
 		r.Stats.DuplicateToolCalls++
 	}
 	seen[key] = struct{}{}
 	call := ToolCall{
-		Seq: len(r.ToolCalls) + 1, Tool: name, StartedAt: started,
+		Seq: len(r.ToolCalls) + 1, LLMRequest: r.Stats.LLMRequests, Tool: name, StartedAt: started,
 		Input: input, Output: append(json.RawMessage(nil), result.Output...), Duration: result.Duration,
 	}
 	if result.Err != nil {
 		call.ErrorCode = result.Err.Code
 	}
 	r.ToolCalls = append(r.ToolCalls, call)
+	return call.Seq
 }
 
 // canonicalInput ignores object-key order and insignificant whitespace, also

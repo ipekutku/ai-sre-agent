@@ -160,7 +160,7 @@ func runScenarios(ctx context.Context, out io.Writer, execution scenarioExecutor
 				if inv.Outcome == evaluation.OutcomeCorrect {
 					verdict = "PASS"
 				}
-				fmt.Fprintf(out, "    %s (%s; actual %q, expected %q)\n", verdict, inv.Outcome, inv.ActualRootCause, inv.ExpectedRootCause)
+				fmt.Fprintf(out, "    %s (%s; actual %q, expected %q, strict pass %t)\n", verdict, inv.Outcome, inv.ActualRootCause, inv.ExpectedRootCause, inv.StrictPass)
 			}
 			if err != nil {
 				// The runner returns only cleanup or cancellation errors after investigation starts.

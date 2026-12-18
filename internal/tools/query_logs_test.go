@@ -37,7 +37,7 @@ func callQL(t *testing.T, q *QueryLogs, input string) (any, error) {
 const logsBody = `{"status":"success","data":{"resultType":"streams","result":[
  {"stream":{"service_name":"checkout-api","severity_text":"WARN","severity_number":"13","detected_level":"warn",
    "trace_id":"be921db99b6e37d3195de22a3fe8275c","span_id":"10ccdf4e46b4844d","request_id":"986cb3ae6a729a678fd3d06263dffe97",
-   "sku":"demo-sku","exception_message":"call inventory-api: context deadline exceeded","exception_type":"*url.Error",
+   "sku":"demo-sku","exception_message":"call inventory-api: context deadline exceeded","exception_type":"*url.Error","error_kind":"timeout",
    "service_version":"dev","telemetry_sdk_name":"opentelemetry","scope_name":"github.com/ipekutku/ai-sre-agent",
    "observed_timestamp":"1790963990000000100","flags":"1"},
   "values":[["1790963990000000000","inventory lookup failed"]]},
@@ -82,7 +82,7 @@ func TestQueryLogs(t *testing.T) {
 			Attributes: map[string]string{"method": "GET", "route": "/checkout", "status": "502", "duration_ms": "2001.843"}},
 		{Time: "2026-10-02T17:59:50.000Z", Service: "checkout-api", Severity: "warn", Message: "inventory lookup failed",
 			TraceID: "be921db99b6e37d3195de22a3fe8275c", RequestID: "986cb3ae6a729a678fd3d06263dffe97",
-			Attributes: map[string]string{"sku": "demo-sku", "exception_message": "call inventory-api: context deadline exceeded", "exception_type": "*url.Error"}},
+			Attributes: map[string]string{"sku": "demo-sku", "exception_message": "call inventory-api: context deadline exceeded", "exception_type": "*url.Error", "error_kind": "timeout"}},
 		{Time: "2026-10-02T17:59:45.000Z", Service: "inventory-api", Severity: "info", Message: "request",
 			Attributes: map[string]string{"route": "/inventory", "status": "200"}},
 		{Time: "2026-10-02T17:59:40.000Z", Service: "inventory-api", Severity: "info", Message: "request",

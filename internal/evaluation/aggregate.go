@@ -15,6 +15,10 @@ type Aggregate struct {
 	CleanupFailed        int             `json:"cleanup_failed"`
 	Unattempted          int             `json:"unattempted"`
 	Correct              int             `json:"correct"`
+	StrictPasses         int             `json:"strict_passes"`
+	StrictPassRate       *float64        `json:"strict_pass_rate"`
+	StrictPassWilson95   *Interval       `json:"strict_pass_wilson_95"`
+	Evidence             EvidenceScore   `json:"evidence"`
 	ValidDiagnoses       int             `json:"valid_diagnoses"`
 	Accuracy             *float64        `json:"accuracy"`
 	AccuracyWilson95     *Interval       `json:"accuracy_wilson_95"`
@@ -63,6 +67,15 @@ func aggregate(planned int, runs []Run) Aggregate {
 		a.InvestigationStarted++
 		a.Correct += count(inv.Outcome == OutcomeCorrect)
 		a.ValidDiagnoses += count(inv.ValidDiagnosis)
+		a.StrictPasses += count(inv.StrictPass)
+		if e := inv.Evidence; inv.ValidDiagnosis && e != nil {
+			a.Evidence.Items += e.Items
+			a.Evidence.Resolved += e.Resolved
+			a.Evidence.Correct += e.Correct
+			a.Evidence.Required += e.Required
+			a.Evidence.Established += e.Established
+			a.Evidence.Contradictions += e.Contradictions
+		}
 		a.Outcomes[inv.Outcome]++
 		a.Totals.add(inv.Counters)
 		calls = append(calls, float64(inv.ToolCalls))
@@ -78,6 +91,11 @@ func aggregate(planned int, runs []Run) Aggregate {
 		return a
 	}
 	a.Accuracy = ratio(float64(a.Correct), n)
+	a.StrictPassRate = ratio(float64(a.StrictPasses), n)
+	a.StrictPassWilson95 = wilson95(a.StrictPasses, n)
+	a.Evidence.ProvenanceCoverage = ratio(float64(a.Evidence.Resolved), a.Evidence.Items)
+	a.Evidence.Correctness = ratio(float64(a.Evidence.Correct), a.Evidence.Items)
+	a.Evidence.Completeness = ratio(float64(a.Evidence.Established), a.Evidence.Required)
 	a.SuccessRate = ratio(float64(a.ValidDiagnoses), n)
 	a.AccuracyWilson95 = wilson95(a.Correct, n)
 	a.MeanToolCalls = ratio(float64(a.Totals.ToolCalls), n)

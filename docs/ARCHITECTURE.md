@@ -142,7 +142,8 @@ cost, and the investigation's trace ID. Counter definitions:
   unknown names and execution failures. Diagnosis submissions and requests rejected before
   dispatch by the tool-call budget are excluded.
 - **Invalid calls** count dispatches returning `invalid_input` or `unknown_tool`. They are a
-  narrow proxy for unnecessary calls, not a measure of all unnecessary investigation work.
+  narrow proxy for unnecessary calls. An unavailable trace ID returns `not_found` and counts
+  under failed tool calls.
 - **Duplicate calls** count each repetition of a dispatched tool name and canonical input
   within one investigation. JSON object keys are sorted recursively, whitespace and string
   escapes normalized, and array order retained. Numbers retain exact literals (no float
@@ -155,12 +156,19 @@ cost, and the investigation's trace ID. Counter definitions:
   for local validation failures before dispatch. The SDK retry policy remains unchanged.
 
 `agent.Result.ToolCalls` holds an in-memory record of each registry dispatch: an increasing
-sequence number starting at 1, requested tool name, UTC start time, raw JSON input, capped
+sequence number starting at 1, originating LLM request number, tool name, UTC start time, raw JSON input, capped
 registry output, error code and registry duration. Payloads are copied so later mutation cannot
 rewrite the record; failed calls have no output. Records and counters survive budget exhaustion,
-cancellation and investigation errors. The record is returned to the caller for future evidence
-evaluation; it is not added to the conversation, printed, persisted, logged or exported in spans.
-It contains observations only and has no access to ground truth.
+cancellation and investigation errors. The agent sends the sequence and result payload with each
+successful tool response. The envelope adds about 30 bytes beyond the registry payload cap.
+The full record stays in memory for evaluation after execution and lets the evaluator check
+that a cited response was available before submission.
+
+Each structured evidence item cites one returned metric sample, span, log entry, or health field.
+The evaluator scores citation provenance, correctness, and completeness using evaluator-only
+requirements. A strict pass requires a root-cause pass, correct support for every evidence
+item, full coverage of required claims, and zero contradictions. The evidence scores measure
+structured claims and leave the diagnosis prose to the reader. See [ADR 0006](adr/0006-deterministic-evidence-evaluation.md).
 
 The CLI's suite mode runs the same execution package sequentially in scenario-major order.
 `make eval-all` runs the catalog and `make eval-repeat` selects one scenario. Reset applies to
@@ -199,9 +207,11 @@ planned invocations.
   repeated and isolated runs.
 
 Both reports record the configured and serving models, effort, effective run configuration,
-timeouts, tool output cap, and agent fingerprint. The fingerprint covers model-facing instructions, tool
-definitions and the taxonomy included in the instructions. Separate SHA-256 digests identify the
-scenario and ground-truth files used by the CLI. Git provenance comes from build information
+timeouts, tool output cap, and agent fingerprint. The fingerprint covers model-facing
+instructions, tool definitions, the tool-result envelope, and the taxonomy included in the
+instructions. The Git SHA identifies the committed standard-measurement PromQL templates,
+and the Git dirty flag indicates local changes. Separate SHA-256 digests identify the scenario
+and ground-truth files used by the CLI. Git provenance comes from build information
 when available, with a working-checkout fallback for `go run`. Backend image references come
 from the Compose file. Resolved repository digests are best-effort snapshots of the local
 Compose containers at report time. Report records contain root-cause codes, timings, traffic
@@ -210,7 +220,7 @@ diagnoses and raw errors stay out of both artifacts.
 
 The runner's fixed lifecycle timeouts are covered by the Git SHA. Reset, readiness, and shared
 backend catch-up each have a two-minute timeout. Fault restoration has a ten-second timeout.
-In schema v1, lifecycle timings use integer nanoseconds (`*_ns`), investigation durations and
+In schema v2, lifecycle timings use integer nanoseconds (`*_ns`), investigation durations and
 their percentiles use milliseconds (`*_ms`), and configuration durations use Go duration
 strings such as `1m0s`. Aggregate tool-call statistics use `tool_calls_mean`,
 `tool_calls_median` and `tool_calls_max`. The configured budget is `metadata.max_tool_calls`.

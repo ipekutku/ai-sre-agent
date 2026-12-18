@@ -249,7 +249,7 @@ func (a *Agent) handleToolUses(ctx context.Context, log *slog.Logger, inc incide
 		input := append(json.RawMessage(nil), use.ToolInput...)
 		started := time.Now().UTC()
 		r := a.tools.Call(ctx, use.ToolName, use.ToolInput)
-		res.recordToolCall(use.ToolName, input, started, r, seen)
+		seq := res.recordToolCall(use.ToolName, input, started, r, seen)
 		stats.ToolCalls++
 		if stats.ToolCallsByName == nil {
 			stats.ToolCallsByName = map[string]int{}
@@ -260,10 +260,10 @@ func (a *Agent) handleToolUses(ctx context.Context, log *slog.Logger, inc incide
 			if r.Err.Code == tools.ErrInvalidInput || r.Err.Code == tools.ErrUnknownTool {
 				stats.InvalidToolCalls++
 			}
-			results = append(results, errorResult(use.ToolUseID, string(r.Err.Code), r.Err.Message))
+			results = append(results, llm.ToolResult(use.ToolUseID, errorText(seq, string(r.Err.Code), r.Err.Message), true))
 			continue
 		}
-		results = append(results, llm.ToolResult(use.ToolUseID, string(r.Output), false))
+		results = append(results, llm.ToolResult(use.ToolUseID, toolSuccessText(seq, r.Output), false))
 	}
 	return results, diagnosis.Diagnosis{}, false
 }
@@ -277,9 +277,21 @@ func (a *Agent) toolDefinitions() []llm.Tool {
 	return append(out, submitTool)
 }
 
+func toolSuccessText(seq int, output json.RawMessage) string {
+	// Registry output is already encoded JSON. Embed it unchanged.
+	return fmt.Sprintf(`{"tool_call_seq":%d,"result":%s}`, seq, output)
+}
+
 func errorResult(toolUseID, code, message string) llm.Block {
-	b, _ := json.Marshal(map[string]any{"error": map[string]string{"code": code, "message": message}})
-	return llm.ToolResult(toolUseID, string(b), true)
+	return llm.ToolResult(toolUseID, errorText(0, code, message), true)
+}
+
+func errorText(seq int, code, message string) string {
+	b, _ := json.Marshal(struct {
+		Seq   int               `json:"tool_call_seq,omitempty"`
+		Error map[string]string `json:"error"`
+	}{seq, map[string]string{"code": code, "message": message}})
+	return string(b)
 }
 
 func appendUnique(s []string, v string) []string {
