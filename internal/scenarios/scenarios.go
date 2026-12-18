@@ -12,6 +12,7 @@ package scenarios
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -62,25 +63,31 @@ type Fault struct {
 // Load reads and validates dir/scenario.yaml. The scenario ID must match the
 // directory name.
 func Load(dir string) (Scenario, error) {
+	value, _, err := LoadWithHash(dir)
+	return value, err
+}
+
+// LoadWithHash also returns the SHA-256 of the bytes used to load the definition.
+func LoadWithHash(dir string) (Scenario, string, error) {
 	path := filepath.Join(dir, FileName)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return Scenario{}, fmt.Errorf("read scenario: %w", err)
+		return Scenario{}, "", fmt.Errorf("read scenario: %w", err)
 	}
 
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var s Scenario
 	if err := dec.Decode(&s); err != nil {
-		return Scenario{}, fmt.Errorf("parse %s: %w", path, err)
+		return Scenario{}, "", fmt.Errorf("parse %s: %w", path, err)
 	}
 	if err := s.Validate(); err != nil {
-		return Scenario{}, fmt.Errorf("invalid scenario %s: %w", path, err)
+		return Scenario{}, "", fmt.Errorf("invalid scenario %s: %w", path, err)
 	}
 	if base := filepath.Base(filepath.Clean(dir)); s.ID != base {
-		return Scenario{}, fmt.Errorf("invalid scenario %s: id %q does not match directory %q", path, s.ID, base)
+		return Scenario{}, "", fmt.Errorf("invalid scenario %s: id %q does not match directory %q", path, s.ID, base)
 	}
-	return s, nil
+	return s, fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 // Validate reports whether s is complete and its fault is supported.

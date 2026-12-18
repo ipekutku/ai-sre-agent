@@ -6,6 +6,7 @@ package evaluation
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -35,28 +36,34 @@ type ExpectedRootCause struct {
 
 // LoadGroundTruth reads and validates dir/ground-truth.yaml.
 func LoadGroundTruth(dir string) (GroundTruth, error) {
+	value, _, err := LoadGroundTruthWithHash(dir)
+	return value, err
+}
+
+// LoadGroundTruthWithHash also returns the SHA-256 of the bytes used to load the definition.
+func LoadGroundTruthWithHash(dir string) (GroundTruth, string, error) {
 	path := filepath.Join(dir, GroundTruthFileName)
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return GroundTruth{}, fmt.Errorf("read ground truth: %w", err)
+		return GroundTruth{}, "", fmt.Errorf("read ground truth: %w", err)
 	}
 
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var gt GroundTruth
 	if err := dec.Decode(&gt); err != nil {
-		return GroundTruth{}, fmt.Errorf("parse %s: %w", path, err)
+		return GroundTruth{}, "", fmt.Errorf("parse %s: %w", path, err)
 	}
 	if !codePattern.MatchString(gt.ExpectedRootCause.Code) {
-		return GroundTruth{}, fmt.Errorf("invalid ground truth %s: expected_root_cause.code must be UPPER_SNAKE_CASE, got %q",
+		return GroundTruth{}, "", fmt.Errorf("invalid ground truth %s: expected_root_cause.code must be UPPER_SNAKE_CASE, got %q",
 			path, gt.ExpectedRootCause.Code)
 	}
 	// An expected code the agent cannot choose would make the scenario unpassable.
 	if !diagnosis.IsKnownCode(gt.ExpectedRootCause.Code) {
-		return GroundTruth{}, fmt.Errorf("invalid ground truth %s: expected_root_cause.code %q is not in diagnosis.Codes",
+		return GroundTruth{}, "", fmt.Errorf("invalid ground truth %s: expected_root_cause.code %q is not in diagnosis.Codes",
 			path, gt.ExpectedRootCause.Code)
 	}
-	return gt, nil
+	return gt, fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
 // Result is the outcome of evaluating one diagnosis.
@@ -66,7 +73,9 @@ type Result struct {
 	// Actual is the diagnosed root-cause code, or empty if the diagnosis was
 	// invalid.
 	Actual string
-	Pass   bool
+	// Valid means the diagnosis is valid and refers to the scenario's incident.
+	Valid bool
+	Pass  bool
 	// Reason explains a failure. Empty on pass.
 	Reason string
 }
@@ -83,12 +92,14 @@ func Evaluate(s scenarios.Scenario, gt GroundTruth, d diagnosis.Diagnosis) Resul
 	}
 	r.Actual = d.RootCause.Code
 
-	switch {
-	case d.IncidentID != s.Incident.IncidentID:
+	if d.IncidentID != s.Incident.IncidentID {
 		r.Reason = fmt.Sprintf("diagnosis is for incident %q, want %q", d.IncidentID, s.Incident.IncidentID)
-	case d.RootCause.Code != gt.ExpectedRootCause.Code:
+		return r
+	}
+	r.Valid = true
+	if d.RootCause.Code != gt.ExpectedRootCause.Code {
 		r.Reason = "root cause does not match ground truth"
-	default:
+	} else {
 		r.Pass = true
 	}
 	return r

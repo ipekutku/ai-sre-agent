@@ -252,6 +252,9 @@ func TestRunRestoresAfterFailures(t *testing.T) {
 			} else if !errors.Is(err, stepErr) || !errors.Is(record.Error, stepErr) || record.InvestigationStarted {
 				t.Fatalf("setup failure lost: %v, %+v", err, record)
 			}
+			if record.SetupFailed != (stage != "investigate") || record.Cancelled {
+				t.Errorf("incorrect lifecycle flags: %+v", record)
+			}
 			if stage == "ready" {
 				// Nothing was injected, so an unreachable environment is not touched again.
 				if !reflect.DeepEqual(env.events, []string{"ready"}) || record.CleanupError != nil || record.Timings.Cleanup != 0 {
@@ -379,6 +382,9 @@ func TestRunCancellation(t *testing.T) {
 			record, err := r.Run(ctx, sc)
 			if !errors.Is(err, context.Canceled) || !errors.Is(record.Error, context.Canceled) {
 				t.Fatalf("cancellation lost: %v, %+v", err, record)
+			}
+			if !record.Cancelled || record.SetupFailed {
+				t.Errorf("cancellation classified as setup failure: %+v", record)
 			}
 			wantLast := "cleanup"
 			if stage == "ready" {
@@ -592,6 +598,9 @@ func TestRunValidatesBeforeIO(t *testing.T) {
 			record, err := r.Run(ctx, sc)
 			if err == nil || record.Error == nil || len(env.events) != 0 {
 				t.Errorf("invalid run performed I/O: %v, %+v, events=%v", err, record, env.events)
+			}
+			if record.SetupFailed != (invalid != "cancelled") || record.Cancelled != (invalid == "cancelled") {
+				t.Errorf("incorrect lifecycle flags: setup_failed=%t, cancelled=%t", record.SetupFailed, record.Cancelled)
 			}
 		})
 	}

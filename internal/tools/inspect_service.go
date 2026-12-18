@@ -15,9 +15,9 @@ import (
 const (
 	// maxHealthBodyBytes bounds how much of a /healthz response is read.
 	maxHealthBodyBytes = 4 << 10
-	// healthProbeTimeout bounds the health probe; a slower service is
+	// HealthProbeTimeout bounds the health probe; a slower service is
 	// reported as unreachable.
-	healthProbeTimeout = 2 * time.Second
+	HealthProbeTimeout = 2 * time.Second
 )
 
 // ServiceEntry is a service the agent is allowed to inspect.
@@ -113,7 +113,7 @@ func (s *InspectService) Call(ctx context.Context, raw json.RawMessage) (any, er
 // health probes GET /healthz. Failures are reported as a status, not an
 // error: an unhealthy service is a valid finding.
 func (s *InspectService) health(ctx context.Context, baseURL string) (status, version string) {
-	ctx, cancel := context.WithTimeout(ctx, healthProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, HealthProbeTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/healthz", nil)
 	if err != nil {

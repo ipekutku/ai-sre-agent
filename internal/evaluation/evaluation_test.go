@@ -1,6 +1,8 @@
 package evaluation
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -160,6 +162,24 @@ func TestWriteReport(t *testing.T) {
 				t.Errorf("report =\n%s\nwant\n%s", b.String(), tt.want)
 			}
 		})
+	}
+}
+
+func TestLoadGroundTruthWithHashUsesSourceBytes(t *testing.T) {
+	const source = "expected_root_cause:\n  code: INVENTORY_DOWNSTREAM_LATENCY\n"
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, GroundTruthFileName), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gt, hash, err := LoadGroundTruthWithHash(dir)
+	if err != nil {
+		t.Fatalf("LoadGroundTruthWithHash: %v", err)
+	}
+	if gt.ExpectedRootCause.Code != "INVENTORY_DOWNSTREAM_LATENCY" {
+		t.Errorf("code = %q", gt.ExpectedRootCause.Code)
+	}
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(source))); hash != want {
+		t.Errorf("hash = %s, want %s", hash, want)
 	}
 }
 

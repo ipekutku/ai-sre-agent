@@ -1,5 +1,5 @@
-// Command scenario-runner runs one incident scenario end to end against the
-// local environment (make up) and evaluates the agent's diagnosis:
+// Command scenario-runner evaluates one incident scenario or a suite against
+// the local environment (make up):
 //
 //	reset environment -> wait for environment -> generate traffic -> baseline ->
 //	inject fault -> wait for alert condition -> wait for traces and logs ->
@@ -51,8 +51,17 @@ import (
 // tools' service catalog, so the agent can never read its own spans.
 const agentServiceName = "ai-sre-agent"
 
+const (
+	preflightTimeout = 30 * time.Second
+	defaultScenario  = "scenarios/inventory-latency"
+)
+
 type options struct {
 	scenarioDir    string
+	suiteDir       string
+	selected       string
+	runs           int
+	cooldown       time.Duration
 	checkoutURL    string
 	inventoryURL   string
 	adminURL       string
@@ -72,7 +81,11 @@ type options struct {
 
 func main() {
 	var o options
-	flag.StringVar(&o.scenarioDir, "scenario", "scenarios/inventory-latency", "scenario directory")
+	flag.StringVar(&o.scenarioDir, "scenario", "", "single scenario directory (default "+defaultScenario+")")
+	flag.StringVar(&o.suiteDir, "suite", "", "directory containing scenario directories")
+	flag.StringVar(&o.selected, "scenarios", "", "comma-separated scenario IDs to include in a suite")
+	flag.IntVar(&o.runs, "runs", 1, "attempts per scenario in a suite")
+	flag.DurationVar(&o.cooldown, "cooldown", 0, "pause between suite runs when reset is disabled")
 	flag.StringVar(&o.checkoutURL, "checkout-url", "http://127.0.0.1:8080", "checkout-api base URL")
 	flag.StringVar(&o.inventoryURL, "inventory-url", "http://127.0.0.1:8081", "inventory-api base URL")
 	flag.StringVar(&o.adminURL, "inventory-admin-url", "http://127.0.0.1:9081", "inventory-api fault admin URL (runner only)")
@@ -80,7 +93,7 @@ func main() {
 	flag.StringVar(&o.tempoURL, "tempo-url", "http://127.0.0.1:3200", "Tempo base URL")
 	flag.StringVar(&o.lokiURL, "loki-url", "http://127.0.0.1:3100", "Loki base URL")
 	flag.StringVar(&o.model, "model", anthropic.DefaultModel, "Claude model ID")
-	flag.StringVar(&o.effort, "effort", "medium", "effort: low, medium, high, xhigh, max")
+	flag.StringVar(&o.effort, "effort", anthropic.DefaultEffort, "effort: low, medium, high, xhigh, max")
 	flag.IntVar(&o.rps, "rps", 20, "checkout requests per second during the scenario")
 	flag.DurationVar(&o.baseline, "baseline", 60*time.Second, "normal-traffic period before the fault")
 	flag.BoolVar(&o.reset, "reset", true, "recreate services and backends before the run, discarding earlier runs' telemetry")
@@ -105,6 +118,18 @@ func main() {
 }
 
 func run(ctx context.Context, logger *slog.Logger, out io.Writer, o options) (bool, error) {
+	if o.suiteDir != "" {
+		if o.scenarioDir != "" {
+			return false, errors.New("-scenario and -suite are mutually exclusive")
+		}
+		return runSuite(ctx, logger, out, o)
+	}
+	if o.selected != "" || o.runs != 1 || o.cooldown != 0 {
+		return false, errors.New("-scenarios, -runs and -cooldown require -suite")
+	}
+	if o.scenarioDir == "" {
+		o.scenarioDir = defaultScenario
+	}
 	sc, err := scenarios.Load(o.scenarioDir)
 	if err != nil {
 		return false, err
@@ -113,37 +138,66 @@ func run(ctx context.Context, logger *slog.Logger, out io.Writer, o options) (bo
 	if err != nil {
 		return false, err
 	}
-	llmClient, err := anthropic.New(anthropic.Config{
-		Model:       o.model,
-		Effort:      o.effort,
-		WorkspaceID: os.Getenv("ANTHROPIC_WORKSPACE_ID"), // only needed for keys not scoped to a workspace
-	})
+	session, err := prepareRunner(ctx, logger, o)
 	if err != nil {
 		return false, err
 	}
+	defer session.closeTelemetry()
+	record, runErr := session.execution.Run(ctx, sc)
+	return report(out, sc, gt, record, runErr)
+}
+
+func (o options) agentConfig() agent.Config {
+	return agent.Config{
+		MaxLLMRequests: o.maxLLMRequests, MaxToolCalls: o.maxToolCalls, MaxDuration: o.maxDuration,
+	}.WithDefaults()
+}
+
+func (o options) llmConfig() anthropic.Config {
+	return anthropic.Config{
+		Model:          o.model,
+		Effort:         o.effort,
+		MaxTokens:      anthropic.DefaultMaxTokens,
+		RequestTimeout: anthropic.DefaultRequestTimeout,
+		MaxRetries:     anthropic.DefaultMaxRetries,
+		WorkspaceID:    os.Getenv("ANTHROPIC_WORKSPACE_ID"), // only needed for keys not scoped to a workspace
+	}
+}
+
+func (o options) toolOptions() tools.Options {
+	return tools.Options{
+		CallTimeout:    tools.DefaultCallTimeout,
+		MaxOutputBytes: tools.DefaultMaxOutputBytes,
+	}
+}
+
+func runnerHTTPClient() *http.Client {
+	return &http.Client{Timeout: 10 * time.Second}
+}
+
+type runnerSession struct {
+	execution      *runner.Runner
+	investigator   *agent.Agent
+	flushTraces    func(context.Context)
+	closeTelemetry func()
+}
+
+func prepareRunner(ctx context.Context, logger *slog.Logger, o options) (runnerSession, error) {
+	llmClient, err := anthropic.New(o.llmConfig())
+	if err != nil {
+		return runnerSession{}, err
+	}
 	// Fail fast on missing credentials or a bad model ID (no tokens used).
-	checkCtx, cancelCheck := context.WithTimeout(ctx, 30*time.Second)
+	checkCtx, cancelCheck := context.WithTimeout(ctx, preflightTimeout)
 	err = llmClient.Check(checkCtx)
 	cancelCheck()
 	if err != nil {
-		return false, fmt.Errorf("anthropic API check failed (is ANTHROPIC_API_KEY set?): %w", err)
+		return runnerSession{}, fmt.Errorf("anthropic API check failed (is ANTHROPIC_API_KEY set?): %w", err)
 	}
-
-	// The runner's logger writes to stderr only, so a failing trace backend
-	// cannot feed its own errors back into the export queue.
-	providers, shutdownTelemetry, err := telemetry.Setup(ctx, logger, agentServiceName, os.Getenv)
-	if err != nil {
-		return false, err
-	}
-	defer func() {
-		if err := telemetry.Shutdown(shutdownTelemetry); err != nil {
-			logger.Warn("flushing agent spans failed", "error", err)
-		}
-	}()
 
 	// Neither the runner nor the tools trace their HTTP requests, so no
 	// trace context is sent to the services or backends.
-	hc := &http.Client{Timeout: 10 * time.Second}
+	hc := runnerHTTPClient()
 	env := scenarios.Environment{
 		CheckoutURL: o.checkoutURL, InventoryURL: o.inventoryURL,
 		InventoryAdminURL: o.adminURL, PrometheusURL: o.prometheusURL, TempoURL: o.tempoURL, LokiURL: o.lokiURL, HTTP: hc,
@@ -161,36 +215,58 @@ func run(ctx context.Context, logger *slog.Logger, out io.Writer, o options) (bo
 	}
 	qm, err := tools.NewQueryMetrics(o.prometheusURL, hc)
 	if err != nil {
-		return false, err
+		return runnerSession{}, err
 	}
 	qt, err := tools.NewQueryTraces(o.tempoURL, services, hc)
 	if err != nil {
-		return false, err
+		return runnerSession{}, err
 	}
 	ql, err := tools.NewQueryLogs(o.lokiURL, services, hc)
 	if err != nil {
-		return false, err
+		return runnerSession{}, err
 	}
 	is, err := tools.NewInspectService(catalog, hc)
 	if err != nil {
-		return false, err
+		return runnerSession{}, err
 	}
-	registry, err := tools.NewRegistry(logger, tools.Options{TracerProvider: providers.Tracer}, qm, qt, ql, is)
+	// The runner's logger writes to stderr only, so a failing trace backend
+	// cannot feed its own errors back into the export queue.
+	providers, shutdownTelemetry, err := telemetry.Setup(ctx, logger, agentServiceName, os.Getenv)
 	if err != nil {
-		return false, err
+		return runnerSession{}, err
 	}
-	investigator := agent.New(llmClient, registry, logger, agent.Config{
-		MaxLLMRequests: o.maxLLMRequests, MaxToolCalls: o.maxToolCalls, MaxDuration: o.maxDuration,
-		TracerProvider: providers.Tracer,
-	})
+	closeTelemetry := func() {
+		if err := telemetry.Shutdown(shutdownTelemetry); err != nil {
+			logger.Warn("flushing agent spans failed", "error", err)
+		}
+	}
+
+	toolOptions := o.toolOptions()
+	toolOptions.TracerProvider = providers.Tracer
+	registry, err := tools.NewRegistry(logger, toolOptions, qm, qt, ql, is)
+	if err != nil {
+		closeTelemetry()
+		return runnerSession{}, err
+	}
+	agentCfg := o.agentConfig()
+	agentCfg.TracerProvider = providers.Tracer
+	investigator := agent.New(llmClient, registry, logger, agentCfg)
 
 	cfg := runner.Config{RPS: o.rps, Baseline: o.baseline}
 	if o.reset {
 		cfg.Reset = scenarios.ComposeReset{File: o.composeFile}
 	}
-	execution := runner.New(env, investigator, logger, cfg)
-	record, runErr := execution.Run(ctx, sc)
-	return report(out, sc, gt, record, runErr)
+	return runnerSession{
+		execution: runner.New(env, investigator, logger, cfg), investigator: investigator,
+		flushTraces: func(ctx context.Context) {
+			flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if err := providers.FlushTraces(flushCtx); err != nil {
+				logger.Warn("flushing agent spans after suite attempt failed", "error", err)
+			}
+		},
+		closeTelemetry: closeTelemetry,
+	}, nil
 }
 
 // report evaluates only after execution and cleanup. An investigation's result

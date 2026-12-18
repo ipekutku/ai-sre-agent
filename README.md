@@ -33,8 +33,8 @@ Done:
 - the investigation loop (`internal/agent`): tool dispatch, budgets, timeout, and a validated
   diagnosis chosen from a fixed list of root-cause codes ([ADR 0002](docs/adr/0002-closed-root-cause-taxonomy.md))
 - OpenTelemetry traces of each investigation, viewable in Grafana ([Agent traces](#agent-traces))
-- `make eval`: one scenario end to end, from fault injection to PASS/FAIL; `make eval-all` runs
-  them all
+- `make eval` runs one scenario end to end. `make eval-all` runs the catalog and writes
+  aggregate JSON and Markdown reports.
 - reusable scenario execution in `internal/runner`, with step timings and explicit cleanup outcomes
 
 As of 2026-10-15 (`claude-sonnet-5-5`), `make eval-repeat` has passed 11 of 11 runs against the
@@ -137,16 +137,22 @@ diagnoses are separate. LLM retries include attempts in failed requests, while l
 failures contribute zero retries. The agent also returns an in-memory tool-call record for
 future evidence evaluation. See [metric definitions](docs/ARCHITECTURE.md#evaluation).
 
-The model's choices vary from run to run, so a single PASS says little. `make eval-repeat RUNS=5`
-runs the scenario five times and prints how many passed. It exits non-zero if any run failed, and
-stops at the first setup error. Each run starts from a reset environment, so runs cannot see each
-other's faults and need no cooldown. Each run takes about 2.5 minutes, including the reset. With
-`EVAL_ARGS=-reset=false`, runs share Prometheus, Tempo, and Loki and range queries can see earlier
-runs' faults; set `COOLDOWN=300` so each fault gets its own spike, separated by normal traffic.
+The model's choices vary from run to run. Use `make eval-repeat RUNS=5` to repeat the selected
+`SCENARIO`, or `make eval-all RUNS=2` to run the whole catalog twice. `eval-all` defaults to one
+run per scenario and `eval-repeat` defaults to three. To select a subset, pass
+`EVAL_ARGS="-scenarios inventory-errors,inventory-timeout"` to `make eval-all`.
 
-`make eval-all` runs every scenario once, each from a reset environment, then lists PASS or FAIL
-for each. It exits non-zero if any scenario failed, and stops at the first setup error. Three
-scenarios take about 8 minutes.
+The runner executes scenarios alphabetically and completes each scenario's repetitions before
+moving on. Each run resets the environment by default and takes about 2.5 minutes. With
+`EVAL_ARGS=-reset=false`, runs share Prometheus, Tempo and Loki history. Set `COOLDOWN=300` to
+separate faults in time. Shared history can still influence an investigation.
+
+The suite writes `evaluation.json` and `evaluation.md` under `eval-results/<UTC timestamp>/`
+and prints the directory. It continues after a failed diagnosis. Exit status is 0 for a complete
+suite with all correct diagnoses, 1 for a complete suite with investigation failures, and 2 for
+a lifecycle, preflight or report error. A setup error, cancellation or failed cleanup stops the
+suite and produces an incomplete report. Accuracy and investigation success are calculated over
+started investigations. The reports show unattempted runs and setup failures separately.
 
 ## Demo services
 
@@ -368,9 +374,10 @@ Entries are usually searchable in Loki within a few seconds. The agent reads log
 
 ## Agent traces
 
-`make eval` and `make eval-repeat` trace each investigation with OpenTelemetry under the service
-name `ai-sre-agent`. The scenario runner, which runs on the host, exports spans to Tempo's OTLP
-receiver at `127.0.0.1:4318` (`AGENT_TRACES_ENDPOINT`; set it to empty to turn tracing off):
+`make eval`, `make eval-repeat` and `make eval-all` trace each investigation with OpenTelemetry
+under the service name `ai-sre-agent`. The scenario runner, which runs on the host, exports spans
+to Tempo's OTLP receiver at `127.0.0.1:4318` (`AGENT_TRACES_ENDPOINT`; set it to empty to turn
+tracing off):
 
 ```text
 investigation                 incident, budgets, outcome, root-cause code, totals

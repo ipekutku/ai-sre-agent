@@ -47,7 +47,16 @@ type Providers struct {
 	Tracer trace.TracerProvider
 	// Logger exports log records. It is nil if logs are not exported;
 	// NewLogger then writes locally only.
-	Logger log.LoggerProvider
+	Logger      log.LoggerProvider
+	flushTraces func(context.Context) error
+}
+
+// FlushTraces exports buffered spans while keeping the tracer available.
+func (p Providers) FlushTraces(ctx context.Context) error {
+	if p.flushTraces == nil {
+		return nil
+	}
+	return p.flushTraces(ctx)
 }
 
 // Setup returns the telemetry providers for the process named serviceName,
@@ -91,6 +100,7 @@ func Setup(ctx context.Context, logger *slog.Logger, serviceName string, getenv 
 		}
 		tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exp), sdktrace.WithResource(res))
 		p.Tracer = tp
+		p.flushTraces = tp.ForceFlush
 		shutdowns = append(shutdowns, tp.Shutdown)
 	}
 	if LogsEnabled(getenv) {

@@ -55,7 +55,15 @@ type Config struct {
 // Cleanup includes stopping and draining traffic before restoring the fault.
 // Unattempted steps have zero duration.
 type Timings struct {
-	Reset, Ready, FaultReset, Baseline, Fault, TriggerWait, BackendWait, Investigation, Cleanup time.Duration
+	Reset         time.Duration `json:"reset_ns"`
+	Ready         time.Duration `json:"ready_ns"`
+	FaultReset    time.Duration `json:"fault_reset_ns"`
+	Baseline      time.Duration `json:"baseline_ns"`
+	Fault         time.Duration `json:"fault_ns"`
+	TriggerWait   time.Duration `json:"trigger_wait_ns"`
+	BackendWait   time.Duration `json:"backend_wait_ns"`
+	Investigation time.Duration `json:"investigation_ns"`
+	Cleanup       time.Duration `json:"cleanup_ns"`
 }
 
 // RunRecord contains observations and outcomes only, with no ground truth.
@@ -68,6 +76,8 @@ type RunRecord struct {
 	Result               agent.Result
 	InvestigationStarted bool
 	InvestigationError   error
+	SetupFailed          bool
+	Cancelled            bool
 	CleanupError         error
 	// Error is the lifecycle error returned by Run, including cleanup failure.
 	// Investigation failures are kept separately unless caused by cancellation.
@@ -99,20 +109,15 @@ func New(env Environment, investigator Investigator, logger *slog.Logger, cfg Co
 func (r *Runner) Run(ctx context.Context, sc scenarios.Scenario) (record RunRecord, err error) {
 	record.ScenarioID, record.Incident = sc.ID, sc.Incident
 	defer func() { record.Error = err }()
-	if err := sc.Validate(); err != nil {
-		return record, fmt.Errorf("invalid scenario: %w", err)
-	}
-	if r.cfg.RPS <= 0 || r.cfg.RPS > int(time.Second) || r.cfg.Baseline < 0 {
-		return record, fmt.Errorf("runner requires rps in [1, %d] and a non-negative baseline", int(time.Second))
-	}
-	if err := ctx.Err(); err != nil {
-		return record, err
-	}
 
 	var ready bool
 	var stopTraffic context.CancelFunc
 	var trafficDone chan scenarios.TrafficStats
 	defer func() {
+		// Classify setup before joining any restoration error. A step's own
+		// deadline is a setup failure; cancellation of the run is separate.
+		record.SetupFailed = !record.InvestigationStarted && err != nil &&
+			!errors.Is(err, context.Canceled) && (ctx.Err() == nil || !errors.Is(err, ctx.Err()))
 		if ready {
 			record.CleanupError = r.cleanup(stopTraffic, trafficDone, &record)
 			err = errors.Join(err, record.CleanupError)
@@ -122,7 +127,18 @@ func (r *Runner) Run(ctx context.Context, sc scenarios.Scenario) (record RunReco
 		if ctx.Err() != nil && !errors.Is(err, ctx.Err()) {
 			err = errors.Join(err, ctx.Err())
 		}
+		record.Cancelled = ctx.Err() != nil || errors.Is(err, context.Canceled)
 	}()
+
+	if err := sc.Validate(); err != nil {
+		return record, fmt.Errorf("invalid scenario: %w", err)
+	}
+	if r.cfg.RPS <= 0 || r.cfg.RPS > int(time.Second) || r.cfg.Baseline < 0 {
+		return record, fmt.Errorf("runner requires rps in [1, %d] and a non-negative baseline", int(time.Second))
+	}
+	if err := ctx.Err(); err != nil {
+		return record, err
+	}
 
 	if err := r.reset(ctx, &record); err != nil {
 		return record, err
