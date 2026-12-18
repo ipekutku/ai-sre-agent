@@ -105,13 +105,20 @@ type Options struct {
 	TracerProvider trace.TracerProvider
 }
 
+const (
+	// DefaultCallTimeout bounds a tool call when no explicit timeout is configured.
+	DefaultCallTimeout = 15 * time.Second
+	// DefaultMaxOutputBytes bounds the JSON output of a tool by default.
+	DefaultMaxOutputBytes = 32 << 10
+)
+
 // NewRegistry returns a registry of the given tools. Tool names must be unique.
 func NewRegistry(logger *slog.Logger, opts Options, tools ...Tool) (*Registry, error) {
 	if opts.CallTimeout <= 0 {
-		opts.CallTimeout = 15 * time.Second
+		opts.CallTimeout = DefaultCallTimeout
 	}
 	if opts.MaxOutputBytes <= 0 {
-		opts.MaxOutputBytes = 32 << 10
+		opts.MaxOutputBytes = DefaultMaxOutputBytes
 	}
 	if opts.TracerProvider == nil {
 		opts.TracerProvider = noop.NewTracerProvider()

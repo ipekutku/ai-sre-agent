@@ -49,7 +49,7 @@ For goals and long-term direction, see
 | Diagnosis | `internal/diagnosis` | diagnosis schema and the closed root-cause code list |
 | Evaluation | `internal/evaluation` | loads ground truth; compares diagnosis; report |
 | Runner | `internal/runner` | reusable scenario lifecycle; optional environment reset; records timings, traffic, agent result and errors; drains traffic and restores faults |
-| Runner CLI | `cmd/scenario-runner` | flags, dependency and tracer wiring, ground-truth loading, evaluation and report (`make eval`; `make eval-all` runs it for every scenario) |
+| Runner CLI | `cmd/scenario-runner` | flags, dependency and tracer wiring, sequential suite execution, evaluator and report invocation |
 
 ## Scenario execution
 
@@ -80,12 +80,10 @@ errors, joined with any prior lifecycle error. An earlier investigation failure 
 agent result remain in their own fields. The record's `Error` is the final returned
 lifecycle error; non-cancellation investigation errors alone remain diagnosis failures.
 
-The CLI evaluates only after execution and cleanup, using the returned diagnosis. Exit codes
-are 0 for PASS, 1 for FAIL, and 2 for infrastructure errors (including cleanup failure) or
-cancellation, so the Makefile loops stop. If investigation started, its report is printed even
-when cleanup fails or the run is cancelled afterwards; a diagnosis PASS does not imply
-successful cleanup. Setup failures before investigation do not produce a diagnosis
-report. Suite aggregation remains future Milestone 3 work.
+The CLI evaluates only after execution and cleanup, using the returned diagnosis. For a single
+scenario, exit codes are 0 for PASS, 1 for FAIL and 2 for infrastructure errors or cancellation.
+Once the investigation starts, the CLI prints its diagnosis report even when cleanup fails or
+the run is cancelled afterwards. Suite reports preserve both outcomes.
 
 ## Investigation flow
 
@@ -164,10 +162,58 @@ cancellation and investigation errors. The record is returned to the caller for 
 evaluation; it is not added to the conversation, printed, persisted, logged or exported in spans.
 It contains observations only and has no access to ground truth.
 
-`make eval-all` runs every scenario in `scenarios/` through the same runner, one after another,
-and lists PASS or FAIL per scenario. It is a Makefile loop, not a separate framework. Each run
-resets the environment, so no run can see an earlier one's fault. With `-reset=false` the runs
-share one environment, and an optional `COOLDOWN` only separates their faults in time.
+The CLI's suite mode runs the same execution package sequentially in scenario-major order.
+`make eval-all` runs the catalog and `make eval-repeat` selects one scenario. Reset applies to
+each attempt by default. With `-reset=false`, an optional `COOLDOWN` separates faults in time
+while retaining shared telemetry. The CLI warns if a cooldown is requested with reset enabled.
+The CLI continues after completed investigation failures,
+including invalid diagnoses, exhausted budgets, LLM errors and investigation timeouts. It stops
+on setup errors, parent-context cancellation or failed cleanup. Exit status is 0 for a complete
+suite with all correct diagnoses, 1 for a complete suite with investigation failures and 2 for
+a lifecycle, preflight or report error.
+
+After each attempt the CLI gives the agent's tracer up to five seconds to flush before the
+next attempt can reset Tempo. A flush failure is logged and the suite continues according to the
+attempt's outcome. With reset enabled, a trace ID can be looked up only until the next reset.
+With `-reset=false`, trace IDs remain available across attempts, subject to backend retention.
+
+The suite writes a versioned `evaluation.json` and a table-based `evaluation.md` in a gitignored
+directory for each invocation with a valid execution plan. The JSON contains one record per
+attempt and aggregates for the entire suite and each selected scenario. Each attempt keeps its
+investigation outcome and lifecycle flags separate, so a correct diagnosis can still appear in
+an incomplete suite with failed restoration. Coverage counters can overlap. An attempt is a
+runner invocation. Completion requires an investigation outcome and successful cleanup without
+cancellation. Runs skipped after a stop are unattempted. A preflight failure can prevent all
+planned invocations.
+
+- **Root-cause accuracy** uses correct diagnoses divided by started investigations.
+  **Investigation success** uses valid diagnoses for the scenario's incident divided by the same
+  denominator. Started investigations with errors remain in the denominator. Empty denominators
+  are unavailable. The accuracy table includes a two-sided 95% Wilson score interval.
+- **Tool calls and duration** summarize started investigations, including failed ones. Median and
+  p90 use linear interpolation at `p × (n − 1)` in sorted samples. Request, tool, retry and token
+  counters are summed across the same runs.
+- **Estimated cost** uses the provider usage observed during the investigation. Unknown costs
+  are unavailable. With mixed coverage, the report shows the subtotal and mean for the known
+  runs and gives their count. Cache read and write counts help explain cost differences between
+  repeated and isolated runs.
+
+Both reports record the configured and serving models, effort, effective run configuration,
+timeouts, tool output cap, and agent fingerprint. The fingerprint covers model-facing instructions, tool
+definitions and the taxonomy included in the instructions. Separate SHA-256 digests identify the
+scenario and ground-truth files used by the CLI. Git provenance comes from build information
+when available, with a working-checkout fallback for `go run`. Backend image references come
+from the Compose file. Resolved repository digests are best-effort snapshots of the local
+Compose containers at report time. Report records contain root-cause codes, timings, traffic
+counts, investigation counters and trace IDs. Raw tool payloads, prompt text, free-text
+diagnoses and raw errors stay out of both artifacts.
+
+The runner's fixed lifecycle timeouts are covered by the Git SHA. Reset, readiness, and shared
+backend catch-up each have a two-minute timeout. Fault restoration has a ten-second timeout.
+In schema v1, lifecycle timings use integer nanoseconds (`*_ns`), investigation durations and
+their percentiles use milliseconds (`*_ms`), and configuration durations use Go duration
+strings such as `1m0s`. Aggregate tool-call statistics use `tool_calls_mean`,
+`tool_calls_median` and `tool_calls_max`. The configured budget is `metadata.max_tool_calls`.
 
 ## Security boundaries
 

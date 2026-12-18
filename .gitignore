@@ -17,6 +17,9 @@ coverage.*
 *.coverprofile
 profile.cov
 
+# Local evaluation reports
+/eval-results/
+
 # Dependency directories (remove the comment below to include it)
 # vendor/
 
@@ -26,6 +29,12 @@ go.work.sum
 
 # env file
 .env
+
+# Local milestone plans (see AGENTS.md)
+MILESTONE-*-PLAN.md
+AGENTS.md
+CLAUDE.md
+docs/AI_WORKFLOW.md
 
 # Editor/IDE
 # .idea/

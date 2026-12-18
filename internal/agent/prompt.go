@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -9,6 +10,23 @@ import (
 	"github.com/ipekutku/ai-sre-agent/internal/incident"
 	"github.com/ipekutku/ai-sre-agent/internal/llm"
 )
+
+// Fingerprint identifies the model-facing instructions, tool definitions and taxonomy.
+func (a *Agent) Fingerprint() (string, error) {
+	data, err := json.Marshal(struct {
+		System           string
+		IncidentTemplate string
+		SubmissionNudge  string
+		Tools            []llm.Tool
+	}{
+		System: systemPrompt, IncidentTemplate: incidentPrompt(incident.Incident{}),
+		SubmissionNudge: nudgeSubmit, Tools: a.toolDefinitions(),
+	})
+	if err != nil {
+		return "", fmt.Errorf("encode agent fingerprint: %w", err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
 
 // submitToolName is the tool the model calls to finish an investigation.
 // It is handled by the loop itself, not the tool registry.

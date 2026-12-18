@@ -109,6 +109,22 @@ func mustRegistryOpts(t *testing.T, cfg Config, opts tools.Options, ts ...tools.
 	return reg
 }
 
+func TestFingerprintTracksModelFacingTools(t *testing.T) {
+	withTool, _ := newAgent(t, nil, Config{})
+	sameTool, _ := newAgent(t, nil, Config{MaxToolCalls: 2})
+	withoutTool := New(nil, mustRegistry(t, Config{}), discardLogger(), Config{})
+	fingerprint, err := withTool.Fingerprint()
+	if err != nil || len(fingerprint) != 64 {
+		t.Fatalf("fingerprint = %q, err = %v", fingerprint, err)
+	}
+	if same, err := sameTool.Fingerprint(); err != nil || same != fingerprint {
+		t.Errorf("same tools gave fingerprint %q, err = %v", same, err)
+	}
+	if different, err := withoutTool.Fingerprint(); err != nil || different == fingerprint {
+		t.Errorf("changed tools gave fingerprint %q, err = %v", different, err)
+	}
+}
+
 func TestInvestigateHappyPath(t *testing.T) {
 	client := &scriptedLLM{steps: []func(llm.Request) (llm.Response, error){
 		toolCall(use("t1", "inspect_service", `{"service":"checkout-api"}`)),

@@ -19,6 +19,13 @@ import (
 // DefaultModel is the model used when Config.Model is empty.
 const DefaultModel = "claude-sonnet-5-5"
 
+const (
+	DefaultEffort         = "medium"
+	DefaultMaxTokens      = 16000
+	DefaultRequestTimeout = 2 * time.Minute
+	DefaultMaxRetries     = 2
+)
+
 // Config configures a Client.
 type Config struct {
 	// APIKey authenticates requests. If empty, the SDK's default credential
@@ -63,23 +70,23 @@ func New(cfg Config) (*Client, error) {
 		cfg.Model = DefaultModel
 	}
 	if cfg.MaxTokens <= 0 {
-		cfg.MaxTokens = 16000
+		cfg.MaxTokens = DefaultMaxTokens
 	}
 	if cfg.Effort == "" {
-		cfg.Effort = "medium"
+		cfg.Effort = DefaultEffort
 	}
 	effort, ok := efforts[cfg.Effort]
 	if !ok {
 		return nil, fmt.Errorf("unknown effort %q (want low, medium, high, xhigh, or max)", cfg.Effort)
 	}
 	if cfg.RequestTimeout <= 0 {
-		cfg.RequestTimeout = 2 * time.Minute
+		cfg.RequestTimeout = DefaultRequestTimeout
 	}
 	switch {
 	case cfg.MaxRetries < 0:
 		cfg.MaxRetries = 0
 	case cfg.MaxRetries == 0:
-		cfg.MaxRetries = 2
+		cfg.MaxRetries = DefaultMaxRetries
 	}
 
 	opts := []option.RequestOption{

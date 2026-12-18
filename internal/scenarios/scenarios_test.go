@@ -1,6 +1,8 @@
 package scenarios
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +80,20 @@ trigger:
 `
 
 var errorsYAML = strings.Replace(validYAML, "type: latency\n  latency_ms: 800", "type: errors\n  error_percent: 50", 1)
+
+func TestLoadWithHashUsesSourceBytes(t *testing.T) {
+	dir := writeScenario(t, "demo", validYAML)
+	s, hash, err := LoadWithHash(dir)
+	if err != nil {
+		t.Fatalf("LoadWithHash: %v", err)
+	}
+	if s.ID != "demo" {
+		t.Errorf("scenario ID = %q", s.ID)
+	}
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(validYAML))); hash != want {
+		t.Errorf("hash = %s, want %s", hash, want)
+	}
+}
 
 func TestLoadErrorsFault(t *testing.T) {
 	s, err := Load(writeScenario(t, "demo", errorsYAML))

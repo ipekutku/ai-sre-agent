@@ -58,8 +58,8 @@ type Agent struct {
 	tracer trace.Tracer
 }
 
-// New returns an Agent.
-func New(client llm.Client, registry *tools.Registry, logger *slog.Logger, cfg Config) *Agent {
+// WithDefaults returns the effective investigation configuration.
+func (cfg Config) WithDefaults() Config {
 	if cfg.MaxLLMRequests <= 0 {
 		cfg.MaxLLMRequests = 20
 	}
@@ -69,6 +69,12 @@ func New(client llm.Client, registry *tools.Registry, logger *slog.Logger, cfg C
 	if cfg.MaxDuration <= 0 {
 		cfg.MaxDuration = 5 * time.Minute
 	}
+	return cfg
+}
+
+// New returns an Agent.
+func New(client llm.Client, registry *tools.Registry, logger *slog.Logger, cfg Config) *Agent {
+	cfg = cfg.WithDefaults()
 	if cfg.TracerProvider == nil {
 		cfg.TracerProvider = noop.NewTracerProvider()
 	}
