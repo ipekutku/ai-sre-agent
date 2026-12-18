@@ -182,6 +182,36 @@ type runnerSession struct {
 	closeTelemetry func()
 }
 
+func investigationTools(o options, hc *http.Client) ([]tools.Tool, error) {
+	// The agent's view of the system: metrics, traces, logs, and the service
+	// catalog. The fault admin URL is deliberately absent.
+	catalog := []tools.ServiceEntry{
+		{Name: diagnosis.CheckoutService, BaseURL: o.checkoutURL, Dependencies: []string{diagnosis.InventoryService}},
+		{Name: diagnosis.InventoryService, BaseURL: o.inventoryURL},
+	}
+	services := make([]string, len(catalog))
+	for i, s := range catalog {
+		services[i] = s.Name
+	}
+	qm, err := tools.NewQueryMetrics(o.prometheusURL, hc)
+	if err != nil {
+		return nil, err
+	}
+	qt, err := tools.NewQueryTraces(o.tempoURL, services, hc)
+	if err != nil {
+		return nil, err
+	}
+	ql, err := tools.NewQueryLogs(o.lokiURL, services, hc)
+	if err != nil {
+		return nil, err
+	}
+	is, err := tools.NewInspectService(catalog, hc)
+	if err != nil {
+		return nil, err
+	}
+	return []tools.Tool{qm, qt, ql, is}, nil
+}
+
 func prepareRunner(ctx context.Context, logger *slog.Logger, o options) (runnerSession, error) {
 	llmClient, err := anthropic.New(o.llmConfig())
 	if err != nil {
@@ -203,29 +233,7 @@ func prepareRunner(ctx context.Context, logger *slog.Logger, o options) (runnerS
 		InventoryAdminURL: o.adminURL, PrometheusURL: o.prometheusURL, TempoURL: o.tempoURL, LokiURL: o.lokiURL, HTTP: hc,
 	}
 
-	// The agent's view of the system: metrics, traces, logs, and the service
-	// catalog. The fault admin URL is deliberately absent.
-	catalog := []tools.ServiceEntry{
-		{Name: "checkout-api", BaseURL: o.checkoutURL, Dependencies: []string{"inventory-api"}},
-		{Name: "inventory-api", BaseURL: o.inventoryURL},
-	}
-	services := make([]string, len(catalog))
-	for i, s := range catalog {
-		services[i] = s.Name
-	}
-	qm, err := tools.NewQueryMetrics(o.prometheusURL, hc)
-	if err != nil {
-		return runnerSession{}, err
-	}
-	qt, err := tools.NewQueryTraces(o.tempoURL, services, hc)
-	if err != nil {
-		return runnerSession{}, err
-	}
-	ql, err := tools.NewQueryLogs(o.lokiURL, services, hc)
-	if err != nil {
-		return runnerSession{}, err
-	}
-	is, err := tools.NewInspectService(catalog, hc)
+	availableTools, err := investigationTools(o, hc)
 	if err != nil {
 		return runnerSession{}, err
 	}
@@ -243,7 +251,7 @@ func prepareRunner(ctx context.Context, logger *slog.Logger, o options) (runnerS
 
 	toolOptions := o.toolOptions()
 	toolOptions.TracerProvider = providers.Tracer
-	registry, err := tools.NewRegistry(logger, toolOptions, qm, qt, ql, is)
+	registry, err := tools.NewRegistry(logger, toolOptions, availableTools...)
 	if err != nil {
 		closeTelemetry()
 		return runnerSession{}, err
@@ -275,10 +283,10 @@ func report(out io.Writer, sc scenarios.Scenario, gt evaluation.GroundTruth, rec
 	if !record.InvestigationStarted {
 		return false, runErr
 	}
-	ev := evaluation.Evaluate(sc, gt, record.Result.Diagnosis)
-	if record.InvestigationError != nil {
-		ev.Pass = false
-		ev.Actual = ""
+	ev := evaluation.Result{ScenarioID: sc.ID, Expected: gt.ExpectedRootCause.Code}
+	if record.InvestigationError == nil {
+		ev = evaluation.Evaluate(sc, gt, record)
+	} else {
 		ev.Reason = "investigation failed: " + record.InvestigationError.Error()
 	}
 	if err := evaluation.WriteReport(out, ev); err != nil {
@@ -348,6 +356,6 @@ func toolBreakdown(counts map[string]int) string {
 func writeList(w io.Writer, title string, ev []diagnosis.Evidence) {
 	fmt.Fprintf(w, "\n%s:\n", title)
 	for _, e := range ev {
-		fmt.Fprintf(w, "  - [%s] %s\n", e.Source, e.Observation)
+		fmt.Fprintf(w, "  - [%s, call %d] %s\n", e.Source, e.Citation.ToolCallSeq, e.Observation)
 	}
 }

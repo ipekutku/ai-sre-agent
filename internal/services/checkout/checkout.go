@@ -4,6 +4,7 @@ package checkout
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -39,7 +40,11 @@ func NewHandler(logger *slog.Logger, inv Inventory) http.Handler {
 
 		item, err := inv.GetItem(r.Context(), sku)
 		if err != nil {
-			logger.WarnContext(r.Context(), "inventory lookup failed", "sku", sku, "error", err)
+			attrs := []slog.Attr{slog.String("sku", sku), slog.Any("error", err)}
+			if errors.Is(err, context.DeadlineExceeded) {
+				attrs = append(attrs, slog.String("error_kind", "timeout"))
+			}
+			logger.LogAttrs(r.Context(), slog.LevelWarn, "inventory lookup failed", attrs...)
 			writeJSON(w, http.StatusBadGateway, errorResponse{Error: "inventory unavailable"})
 			return
 		}

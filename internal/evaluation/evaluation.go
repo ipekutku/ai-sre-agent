@@ -16,6 +16,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/ipekutku/ai-sre-agent/internal/diagnosis"
+	"github.com/ipekutku/ai-sre-agent/internal/runner"
 	"github.com/ipekutku/ai-sre-agent/internal/scenarios"
 )
 
@@ -26,7 +27,8 @@ var codePattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
 // GroundTruth is the known answer for a scenario.
 type GroundTruth struct {
-	ExpectedRootCause ExpectedRootCause `yaml:"expected_root_cause"`
+	ExpectedRootCause ExpectedRootCause     `yaml:"expected_root_cause"`
+	RequiredEvidence  []EvidenceRequirement `yaml:"required_evidence"`
 }
 
 // ExpectedRootCause is the root-cause code a correct diagnosis must report.
@@ -63,6 +65,12 @@ func LoadGroundTruthWithHash(dir string) (GroundTruth, string, error) {
 		return GroundTruth{}, "", fmt.Errorf("invalid ground truth %s: expected_root_cause.code %q is not in diagnosis.Codes",
 			path, gt.ExpectedRootCause.Code)
 	}
+	if err := validateRequirements(gt.RequiredEvidence); err != nil {
+		return GroundTruth{}, "", fmt.Errorf("invalid ground truth %s: %w", path, err)
+	}
+	if err := dec.Decode(new(yaml.Node)); err != io.EOF {
+		return GroundTruth{}, "", fmt.Errorf("parse %s: expected exactly one YAML document", path)
+	}
 	return gt, fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
@@ -74,8 +82,10 @@ type Result struct {
 	// invalid.
 	Actual string
 	// Valid means the diagnosis is valid and refers to the scenario's incident.
-	Valid bool
-	Pass  bool
+	Valid      bool
+	Pass       bool
+	StrictPass bool
+	Evidence   *EvidenceScore
 	// Reason explains a failure. Empty on pass.
 	Reason string
 }
@@ -83,7 +93,8 @@ type Result struct {
 // Evaluate compares d against gt for scenario s. A diagnosis passes only if
 // it is valid, refers to the scenario's incident, and reports the expected
 // root-cause code.
-func Evaluate(s scenarios.Scenario, gt GroundTruth, d diagnosis.Diagnosis) Result {
+func Evaluate(s scenarios.Scenario, gt GroundTruth, record runner.RunRecord) Result {
+	d := record.Result.Diagnosis
 	r := Result{ScenarioID: s.ID, Expected: gt.ExpectedRootCause.Code}
 
 	if err := d.Validate(); err != nil {
@@ -97,10 +108,14 @@ func Evaluate(s scenarios.Scenario, gt GroundTruth, d diagnosis.Diagnosis) Resul
 		return r
 	}
 	r.Valid = true
+	score := scoreEvidence(d.Evidence, gt.RequiredEvidence, record.Result, record.FaultAppliedAt)
+	r.Evidence = &score
 	if d.RootCause.Code != gt.ExpectedRootCause.Code {
 		r.Reason = "root cause does not match ground truth"
 	} else {
 		r.Pass = true
+		r.StrictPass = score.Items > 0 && score.Correct == score.Items &&
+			score.Required > 0 && score.Established == score.Required && score.Contradictions == 0
 	}
 	return r
 }
@@ -120,6 +135,25 @@ func WriteReport(w io.Writer, r Result) error {
 		r.ScenarioID, r.Expected, actual, verdict)
 	if err == nil && r.Reason != "" {
 		_, err = fmt.Fprintf(w, "\nReason:\n%s\n", r.Reason)
+	}
+	if err == nil && r.Evidence != nil {
+		s := r.Evidence
+		_, err = fmt.Fprintf(w, "\nStrict pass: %t\nEvidence: provenance %s, correctness %s, completeness %s\n",
+			r.StrictPass, percentage(s.ProvenanceCoverage), percentage(s.Correctness), percentage(s.Completeness))
+		for _, issue := range s.Issues {
+			if err != nil {
+				break
+			}
+			_, err = fmt.Fprintf(w, "  evidence[%d], call %d, %s/%s/%s: %s\n", issue.ItemIndex,
+				issue.ToolCallSeq, issue.Claim.Service, issue.Claim.Signal, issue.Claim.Finding, issue.Reason)
+		}
+		for _, claim := range s.Missing {
+			if err != nil {
+				break
+			}
+			_, err = fmt.Fprintf(w, "  evidence[—], call —, %s/%s/%s: %s\n",
+				claim.Service, claim.Signal, claim.Finding, missingFindingReason)
+		}
 	}
 	return err
 }

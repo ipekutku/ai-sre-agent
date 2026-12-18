@@ -202,13 +202,13 @@ func TestQueryTracesGet(t *testing.T) {
 		t.Errorf("trace = %+v", tr)
 	}
 	want := []TraceSpan{
-		{SpanID: "9cc750d609253050", Service: "checkout-api", Name: "GET /checkout", Kind: "server",
+		{Start: "2026-10-02T18:00:00Z", SpanID: "9cc750d609253050", Service: "checkout-api", Name: "GET /checkout", Kind: "server",
 			DurationMS: 302, Status: "error", StatusMessage: "inventory lookup failed",
 			Attributes: map[string]string{"http.response.status_code": "502"}},
-		{SpanID: "33eb3a6e76f0e571", ParentSpanID: "9cc750d609253050", Service: "checkout-api", Name: "HTTP GET", Kind: "client",
+		{Start: "2026-10-02T18:00:00.0001Z", SpanID: "33eb3a6e76f0e571", ParentSpanID: "9cc750d609253050", Service: "checkout-api", Name: "HTTP GET", Kind: "client",
 			StartOffsetMS: 0.1, DurationMS: 301.3, Status: "unset",
 			Attributes: map[string]string{"server.address": "inventory-api"}},
-		{SpanID: "bd60f0e6f30c4a2f", ParentSpanID: "33eb3a6e76f0e571", Service: "inventory-api", Name: "GET /inventory", Kind: "server",
+		{Start: "2026-10-02T18:00:00.0005Z", SpanID: "bd60f0e6f30c4a2f", ParentSpanID: "33eb3a6e76f0e571", Service: "inventory-api", Name: "GET /inventory", Kind: "server",
 			StartOffsetMS: 0.5, DurationMS: 300.5, Status: "unset",
 			Attributes: map[string]string{"http.request.method": "GET", "http.response.status_code": "200"}},
 	}
@@ -255,7 +255,7 @@ func TestQueryTracesGetNotFound(t *testing.T) {
 	} {
 		q := newQueryTraces(t, fake)
 		out, err := callQT(t, q, `{"trace_id":"12135fe42c2d085f0a74cf69ed417e7e"}`)
-		assertToolError(t, err, ErrInvalidInput)
+		assertToolError(t, err, ErrNotFound)
 		if b, _ := json.Marshal(out); strings.Contains(string(b), "investigation") {
 			t.Errorf("%s: output leaked agent span: %s", name, b)
 		}

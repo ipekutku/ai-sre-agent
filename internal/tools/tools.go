@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"sort"
 	"time"
@@ -52,6 +53,7 @@ type ErrorCode string
 const (
 	ErrUnknownTool     ErrorCode = "unknown_tool"
 	ErrInvalidInput    ErrorCode = "invalid_input"
+	ErrNotFound        ErrorCode = "not_found"
 	ErrTimeout         ErrorCode = "timeout"
 	ErrOutputTooLarge  ErrorCode = "output_too_large"
 	ErrExecutionFailed ErrorCode = "execution_failed"
@@ -251,7 +253,7 @@ func decodeInput(input json.RawMessage, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return InvalidInput("input must be a JSON object matching the schema: %v", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
 		return InvalidInput("input must be a single JSON object")
 	}
 	return nil

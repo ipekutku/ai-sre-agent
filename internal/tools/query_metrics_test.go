@@ -248,3 +248,48 @@ func TestRangeQueryLastPointIsNow(t *testing.T) {
 		}
 	}
 }
+
+func TestRangeStepMatchesNormalEvidenceRule(t *testing.T) {
+	for _, tc := range []struct {
+		minutes int
+		step    time.Duration
+	}{
+		{1, 5 * time.Second},
+		{2, 5 * time.Second},
+		{3, 7 * time.Second},
+		{5, 11 * time.Second},
+		{60, 125 * time.Second},
+	} {
+		if got := rangeStep(time.Duration(tc.minutes) * time.Minute); got != tc.step {
+			t.Errorf("rangeStep(%dm) = %s, want %s", tc.minutes, got, tc.step)
+		}
+	}
+}
+
+func TestQueryMetricsStandardMeasurement(t *testing.T) {
+	fake := &fakePrometheus{status: 200, body: `{"status":"success","data":{"resultType":"vector","result":[
+		{"metric":{"job":"inventory-api"},"value":[1790964000,"0.5"]}
+	]}}`}
+	q := newQueryMetrics(t, fake)
+	result, err := callQM(t, q, `{"measurement":{"service":"inventory-api","signal":"server_errors"}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := fake.form.Get("query")
+	if !strings.Contains(query, `{job="inventory-api",status=~"5.."}[30s]`) ||
+		!strings.Contains(query, "sum by (job)") || !strings.Contains(query, "or 0 *") {
+		t.Fatalf("standard error-ratio query = %s", query)
+	}
+	if result.Measurement == nil || result.Measurement.Service != "inventory-api" ||
+		result.Measurement.Signal != "server_errors" || result.Series[0].Labels["job"] != "inventory-api" {
+		t.Fatalf("measurement result = %+v", result)
+	}
+	for _, bad := range []string{
+		`{"query":"up","measurement":{"service":"inventory-api","signal":"availability"}}`,
+		`{"measurement":{"service":"unknown","signal":"availability"}}`,
+		`{"measurement":{"service":"inventory-api","signal":"timeouts"}}`,
+	} {
+		_, err := callQM(t, q, bad)
+		assertToolError(t, err, ErrInvalidInput)
+	}
+}

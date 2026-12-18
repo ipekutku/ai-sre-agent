@@ -131,11 +131,12 @@ investigation is still printed if cleanup fails; its PASS describes the diagnosi
 Runner options go in `EVAL_ARGS`, e.g. `make eval EVAL_ARGS="-effort high -baseline 30s"` (see `go run ./cmd/scenario-runner -h`).
 Without credentials the runner stops immediately. `make down` stops the environment.
 
-Duplicate calls mean repeated tool names and arguments; they still execute and may retrieve
-fresh observations. Invalid calls count `invalid_input` and `unknown_tool` failures; rejected
-diagnoses are separate. LLM retries include attempts in failed requests, while local validation
-failures contribute zero retries. The agent also returns an in-memory tool-call record for
-future evidence evaluation. See [metric definitions](docs/ARCHITECTURE.md#evaluation).
+Duplicate calls repeat a tool name and its arguments. They still execute and may retrieve
+fresh observations. Invalid calls count `invalid_input` and `unknown_tool` failures. A
+`not_found` trace lookup counts as a failed tool call. Rejected diagnoses have their own
+counter. LLM retries include attempts in failed requests, while local validation failures
+contribute zero retries. The evaluator checks each structured evidence claim against the
+agent's in-memory tool-call record. See [metric definitions](docs/ARCHITECTURE.md#evaluation).
 
 The model's choices vary from run to run. Use `make eval-repeat RUNS=5` to repeat the selected
 `SCENARIO`, or `make eval-all RUNS=2` to run the whole catalog twice. `eval-all` defaults to one
@@ -153,6 +154,12 @@ suite with all correct diagnoses, 1 for a complete suite with investigation fail
 a lifecycle, preflight or report error. A setup error, cancellation or failed cleanup stops the
 suite and produces an incomplete report. Accuracy and investigation success are calculated over
 started investigations. The reports show unattempted runs and setup failures separately.
+
+The JSON and Markdown reports show evidence provenance coverage, correctness, completeness,
+missing required findings, and strict pass rates with Wilson 95% intervals. A strict pass
+requires a correct root cause, full evidence correctness and completeness, and zero
+contradictions with required findings. The root-cause verdict determines the command exit
+status. See the [evidence scoring rules](docs/adr/0006-deterministic-evidence-evaluation.md).
 
 ## Demo services
 
@@ -244,7 +251,7 @@ Each incident scenario lives in [`scenarios/<id>/`](scenarios/):
 | File | Contents | Read by |
 |---|---|---|
 | `scenario.yaml` | the incident to raise and the fault to inject | scenario runner (`internal/scenarios`) |
-| `ground-truth.yaml` | the expected root-cause code | evaluator only (`internal/evaluation`) |
+| `ground-truth.yaml` | the expected root-cause code and required evidence | evaluator only (`internal/evaluation`) |
 
 | Scenario | Alert (what the agent is told) | Fault | Raised when |
 |---|---|---|---|
@@ -255,6 +262,10 @@ Each incident scenario lives in [`scenarios/<id>/`](scenarios/):
 `inventory-errors` and `inventory-timeout` raise the same alert with the same text, and in both
 checkout-api answers with `502`. Only the evidence tells them apart: inventory-api answering
 `500` quickly, or being healthy but answering too late for checkout-api to wait.
+
+For `inventory-timeout`, strict pass requires elevated inventory server latency and elevated
+checkout dependency latency. The inventory measurement helps distinguish a slow inventory
+service from network delay. A cited timeout log can provide additional evidence.
 
 The investigation agent receives only the scenario's `incident` (alert, service, severity,
 description), which describes the symptom and never the cause. The evaluator passes a diagnosis
@@ -267,15 +278,16 @@ The agent can only observe the system through these tools ([`internal/tools`](in
 
 | Tool | Does | Limits |
 |---|---|---|
-| `query_metrics` | read-only PromQL (instant, or a range over the last N minutes) against a fixed Prometheus URL | query ≤ 1000 chars, range ≤ 60 min, ≤ 20 series, ≤ 30 points/series, 2 MiB response cap |
+| `query_metrics` | standard measurements or read-only PromQL (instant or range) from a fixed Prometheus URL | query ≤ 1000 chars, range ≤ 60 min, ≤ 20 series, ≤ 30 points/series, 2 MiB response cap |
 | `query_traces` | structured trace search (by service, minimum span duration, error status) or one trace by ID, against a fixed Tempo URL; the tool builds the TraceQL | catalog services only; lookback ≤ 60 min, ≤ 20 traces, ≤ 3 matching spans per trace, ≤ 50 spans per trace, allowlisted span attributes, 2 MiB response cap |
 | `query_logs` | structured log search (by service, minimum severity, message text, trace ID, request ID) against a fixed Loki URL; the tool builds the LogQL | catalog services only, fault-admin entries always dropped; text ≤ 200 chars, lookback ≤ 60 min, ≤ 50 entries, allowlisted attributes, 2 MiB response cap |
 | `inspect_service` | name, health status, version (from `GET /healthz`), and dependencies (from a fixed catalog) | catalog services only; never sees admin/fault endpoints |
 
-All calls go through a registry that enforces a per-call timeout and output-size limit, logs each
-call with its latency, and returns failures as structured errors (`unknown_tool`, `invalid_input`,
-`timeout`, `output_too_large`, `execution_failed`) the model can react to. The runner reports how
-many times each tool was called.
+All calls go through a registry that enforces a per-call timeout and payload size limit, logs
+each call with its latency, and returns structured errors (`unknown_tool`, `invalid_input`,
+`not_found`, `timeout`, `output_too_large`, `execution_failed`). The model-facing
+`tool_call_seq` envelope adds about 30 bytes beyond the registry payload limit. The runner
+reports how many times each tool was called.
 
 `query_traces` and `query_logs` do not accept raw TraceQL or LogQL. Tempo also stores the
 agent's own spans ([Agent traces](#agent-traces)), so `query_traces` returns only spans from

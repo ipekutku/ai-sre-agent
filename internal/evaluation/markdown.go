@@ -30,18 +30,22 @@ func WriteMarkdown(w io.Writer, report Report) error {
 	writeAggregateTable(&b, report, "Outcomes",
 		"Scope | Correct | Valid | Accuracy | Wilson 95% | Investigation success | Outcomes",
 		func(a Aggregate) string {
-			interval := "n/a"
-			if i := a.AccuracyWilson95; i != nil {
-				interval = fmt.Sprintf("%.1f%%–%.1f%%", i.Lower*100, i.Upper*100)
-			}
 			var outcomes []string
 			for _, outcome := range slices.Sorted(maps.Keys(a.Outcomes)) {
 				outcomes = append(outcomes, fmt.Sprintf("%s %d", outcome, a.Outcomes[outcome]))
 			}
 			return fmt.Sprintf("%d | %d | %s | %s | %s | %s", a.Correct, a.ValidDiagnoses,
-				percentage(a.Accuracy), interval, percentage(a.SuccessRate), markdownCell(strings.Join(outcomes, ", ")))
+				percentage(a.Accuracy), intervalText(a.AccuracyWilson95), percentage(a.SuccessRate), markdownCell(strings.Join(outcomes, ", ")))
 		})
 	fmt.Fprintln(&b, "\nAccuracy and investigation success use started investigations as the denominator.")
+	writeAggregateTable(&b, report, "Evidence",
+		"Scope | Provenance coverage | Correctness | Completeness | Contradictions | Strict passes | Strict pass rate | Wilson 95%",
+		func(a Aggregate) string {
+			return fmt.Sprintf("%s | %s | %s | %d | %d | %s | %s", percentage(a.Evidence.ProvenanceCoverage),
+				percentage(a.Evidence.Correctness), percentage(a.Evidence.Completeness),
+				a.Evidence.Contradictions, a.StrictPasses, percentage(a.StrictPassRate), intervalText(a.StrictPassWilson95))
+		})
+	fmt.Fprintln(&b, "\nEvidence percentages pool counts from valid diagnoses. Strict pass rate uses all started investigations.")
 	writeAggregateTable(&b, report, "Work and latency",
 		"Scope | Tool calls (mean / median / max) | Failed tools | Duplicate calls | Invalid calls | Rejected diagnoses | LLM requests | LLM retries | Duration (median / p90 ms)",
 		func(a Aggregate) string {
@@ -71,12 +75,17 @@ func WriteMarkdown(w io.Writer, report Report) error {
 		} else {
 			fmt.Fprintln(&b, "\nWith reset disabled, trace IDs remain available across attempts, subject to backend retention.")
 		}
-		fmt.Fprintln(&b, "\n| Scenario | Run | Investigation | Actual | Expected | Lifecycle | Trace ID |")
-		fmt.Fprintln(&b, "| --- | --- | --- | --- | --- | --- | --- |")
+		fmt.Fprintln(&b, "\n| Scenario | Run | Investigation | Actual | Expected | Provenance | Correctness | Completeness | Strict pass | Lifecycle | Trace ID |")
+		fmt.Fprintln(&b, "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
 		for _, run := range report.Runs {
 			var outcome, actual, expected, trace string
+			strict, provenance, correct, complete := "n/a", "n/a", "n/a", "n/a"
 			if inv := run.Investigation; inv != nil {
 				outcome, actual, expected, trace = string(inv.Outcome), inv.ActualRootCause, inv.ExpectedRootCause, inv.TraceID
+				strict = strconv.FormatBool(inv.StrictPass)
+				if e := inv.Evidence; e != nil {
+					provenance, correct, complete = percentage(e.ProvenanceCoverage), percentage(e.Correctness), percentage(e.Completeness)
+				}
 			}
 			var lifecycle []string
 			if run.Completed {
@@ -91,13 +100,44 @@ func WriteMarkdown(w io.Writer, report Report) error {
 			if run.CleanupFailed {
 				lifecycle = append(lifecycle, "cleanup failed")
 			}
-			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s | %s |\n", markdownCell(run.ScenarioID), run.Number,
-				markdownCell(outcome), markdownCell(actual), markdownCell(expected),
+			fmt.Fprintf(&b, "| %s | %d | %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", markdownCell(run.ScenarioID), run.Number,
+				markdownCell(outcome), markdownCell(actual), markdownCell(expected), provenance, correct, complete, strict,
 				markdownCell(strings.Join(lifecycle, ", ")), markdownCell(trace))
 		}
 	}
+	writeEvidenceIssues(&b, report.Runs)
 	_, err := io.WriteString(w, b.String())
 	return err
+}
+
+func writeEvidenceIssues(b *strings.Builder, runs []Run) {
+	header := "\n## Evidence issues\n\n| Scenario | Run | Evidence index | Call sequence | Claim | Reason |\n| --- | --- | --- | --- | --- | --- |"
+	for _, run := range runs {
+		if run.Investigation == nil || run.Investigation.Evidence == nil {
+			continue
+		}
+		evidence := run.Investigation.Evidence
+		if header != "" && len(evidence.Issues)+len(evidence.Missing) > 0 {
+			fmt.Fprintln(b, header)
+			header = ""
+		}
+		for _, issue := range evidence.Issues {
+			c := issue.Claim
+			fmt.Fprintf(b, "| %s | %d | %d | %d | %s | %s |\n", markdownCell(run.ScenarioID), run.Number,
+				issue.ItemIndex, issue.ToolCallSeq, markdownCell(c.Service+"/"+c.Signal+"/"+c.Finding), markdownCell(issue.Reason))
+		}
+		for _, c := range evidence.Missing {
+			fmt.Fprintf(b, "| %s | %d | — | — | %s | %s |\n", markdownCell(run.ScenarioID), run.Number,
+				markdownCell(c.Service+"/"+c.Signal+"/"+c.Finding), missingFindingReason)
+		}
+	}
+}
+
+func intervalText(i *Interval) string {
+	if i == nil {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.1f%%–%.1f%%", i.Lower*100, i.Upper*100)
 }
 
 func writeConfiguration(b *strings.Builder, m Metadata) {

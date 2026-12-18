@@ -13,8 +13,8 @@ const validJSON = `{
   },
   "confidence": 0.94,
   "evidence": [
-    {"source": "prometheus", "observation": "checkout-api p95 latency increased significantly"},
-    {"source": "prometheus", "observation": "inventory-api server latency increased during the incident"}
+    {"source": "prometheus", "tool":"query_metrics", "service":"inventory-api", "signal":"server_latency", "finding":"elevated", "citation":{"tool_call_seq":1,"item_index":0,"sample_index":0}, "observation": "checkout-api p95 latency increased significantly"},
+    {"source": "prometheus", "tool":"query_metrics", "service":"inventory-api", "signal":"server_latency", "finding":"elevated", "citation":{"tool_call_seq":1,"item_index":0,"sample_index":0}, "observation": "inventory-api server latency increased during the incident"}
   ],
   "recommended_actions": ["Investigate the cause of elevated latency in inventory-api"]
 }`
@@ -55,5 +55,23 @@ func TestParseRejects(t *testing.T) {
 				t.Fatalf("err = %v, want containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestParseRejectsInvalidEvidenceClaims(t *testing.T) {
+	for _, tc := range [][2]string{
+		{`"query_metrics"`, `"execute"`},
+		{`"inventory-api"`, `"other-api"`},
+		{`"server_latency"`, `"made_up_signal"`},
+		{`"server_latency"`, `"resource_usage"`},
+		{`"server_latency"`, `"pool_saturation"`},
+		{`"elevated"`, `"unavailable"`},
+		{`"tool_call_seq":1`, `"tool_call_seq":0`},
+		{`"item_index":0`, `"item_index":-1`},
+		{`"sample_index":0`, `"trace_index":0`},
+	} {
+		if _, err := Parse([]byte(strings.Replace(validJSON, tc[0], tc[1], 1))); err == nil {
+			t.Errorf("accepted evidence with %s", tc[1])
+		}
 	}
 }

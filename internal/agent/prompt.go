@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/ipekutku/ai-sre-agent/internal/diagnosis"
@@ -18,9 +19,13 @@ func (a *Agent) Fingerprint() (string, error) {
 		IncidentTemplate string
 		SubmissionNudge  string
 		Tools            []llm.Tool
+		ToolSuccess      string
+		ToolError        string
 	}{
 		System: systemPrompt, IncidentTemplate: incidentPrompt(incident.Incident{}),
 		SubmissionNudge: nudgeSubmit, Tools: a.toolDefinitions(),
+		ToolSuccess: toolSuccessText(1, json.RawMessage(`{}`)),
+		ToolError:   errorText(1, "example", "example"),
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode agent fingerprint: %w", err)
@@ -57,7 +62,13 @@ Investigate before concluding:
 When you have enough evidence, call ` + submitToolName + ` exactly once. Choose the root-cause code that
 best matches the evidence:
 ` + codes.String() + `
-Cite the specific observations (metric, service, values) that support your conclusion.`
+Cite the returned observations that support each structured claim. Tool responses wrap the
+original data in result and give its tool_call_seq. Use zero-based indices into the arrays as
+returned. Prefer query_metrics measurements for aggregate latency and error claims, and
+cite direct timeout or availability observations. Cite a full trace lookup for a span's role
+and timing. For normal quantitative behavior, cite a sample from a 1 or 2 minute standard
+measurement range showing consecutive normal readings at most five seconds apart. An empty
+search does not establish a normal or unavailable finding.`
 }()
 
 func incidentPrompt(inc incident.Incident) string {
@@ -95,8 +106,24 @@ var submitTool = func() llm.Tool {
 					"properties": map[string]any{
 						"source":      map[string]any{"type": "string", "description": "Tool or system the observation came from, e.g. prometheus"},
 						"observation": map[string]any{"type": "string", "description": "What was observed, with concrete values"},
+						"tool":        map[string]any{"type": "string", "enum": diagnosis.EvidenceTools()},
+						"service":     map[string]any{"type": "string", "enum": diagnosis.Services(), "description": "Service that emitted the observation, including the caller for dependency signals"},
+						"signal":      map[string]any{"type": "string", "enum": diagnosis.Signals()},
+						"finding":     map[string]any{"type": "string", "enum": diagnosis.Findings(), "description": "Structured claims describe the incident period. Put baseline comparisons in observation. Use available or unavailable for availability, elevated or normal for other signals."},
+						"citation": map[string]any{
+							"type": "object",
+							"properties": map[string]any{
+								"tool_call_seq": map[string]any{"type": "integer", "minimum": 1, "description": "Sequence from the tool response"},
+								"item_index":    map[string]any{"type": "integer", "minimum": 0, "description": "Index in series, spans, or entries; supply for metrics, traces and logs"},
+								"sample_index":  map[string]any{"type": "integer", "minimum": 0, "description": "Metrics only: index in values, or 0 for an instant value"},
+								"trace_index":   map[string]any{"type": "integer", "minimum": 0, "description": "Trace search only: index in traces containing the selected span"},
+								"field":         map[string]any{"type": "string", "enum": []string{"status"}, "description": "Required for inspect_service only"},
+							},
+							"required":             []string{"tool_call_seq"},
+							"additionalProperties": false,
+						},
 					},
-					"required":             []string{"source", "observation"},
+					"required":             []string{"source", "observation", "tool", "service", "signal", "finding", "citation"},
 					"additionalProperties": false,
 				},
 			},
@@ -131,6 +158,9 @@ func parseSubmission(input json.RawMessage, incidentID string) (diagnosis.Diagno
 	var s submission
 	if err := dec.Decode(&s); err != nil {
 		return diagnosis.Diagnosis{}, fmt.Errorf("input does not match the schema: %w", err)
+	}
+	if err := dec.Decode(new(json.RawMessage)); err != io.EOF {
+		return diagnosis.Diagnosis{}, fmt.Errorf("unexpected data after diagnosis submission")
 	}
 	d := diagnosis.Diagnosis{
 		IncidentID:         incidentID,

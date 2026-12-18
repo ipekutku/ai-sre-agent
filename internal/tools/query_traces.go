@@ -125,7 +125,7 @@ Two modes:
 - Search: set "service" (and optional filters) to find recent traces that contain a span from that
   service. Returns up to "limit" traces, newest first, each with its root span, total duration, and
   up to ` + strconv.Itoa(spansPerTrace) + ` matching spans from the service.
-- Get: set only "trace_id" to return every span of one trace (service, name, kind, parent, start offset,
+- Get: set only "trace_id" to return every span of one trace (service, name, kind, parent, timestamp, start offset,
   duration, status, HTTP attributes), at most ` + strconv.Itoa(maxTraceSpans) + ` spans.
 
 Span status is "error" when the span recorded a failure. Spans become searchable about 30 seconds
@@ -199,6 +199,7 @@ type Trace struct {
 
 // TraceSpan is one span of a trace, sorted by start time.
 type TraceSpan struct {
+	Start        string `json:"start"`
 	SpanID       string `json:"span_id"`
 	ParentSpanID string `json:"parent_span_id,omitempty"`
 	Service      string `json:"service"`
@@ -348,7 +349,7 @@ func (q *QueryTraces) get(ctx context.Context, traceID string) (Trace, error) {
 	var resp tempoTraceResponse
 	status, err := q.getJSON(ctx, "/api/v2/traces/"+traceID, &resp)
 	if status == http.StatusNotFound || (err == nil && len(resp.Trace.ResourceSpans) == 0) {
-		return Trace{}, InvalidInput("trace %s not found; it may be too old, too recent to be searchable yet, or mistyped", traceID)
+		return Trace{}, &Error{Code: ErrNotFound, Message: fmt.Sprintf("trace %s not found; it may be too old, too recent to be searchable yet, or mistyped", traceID)}
 	}
 	if err != nil {
 		return Trace{}, err
@@ -372,6 +373,7 @@ func (q *QueryTraces) get(ctx context.Context, traceID string) (Trace, error) {
 					return Trace{}, fmt.Errorf("decode tempo span times for span %q", sp.SpanID)
 				}
 				out := TraceSpan{
+					Start:         time.Unix(0, start).UTC().Format(time.RFC3339Nano),
 					SpanID:        otlpID(sp.SpanID),
 					ParentSpanID:  otlpID(sp.ParentSpanID),
 					Service:       service,
@@ -394,7 +396,7 @@ func (q *QueryTraces) get(ctx context.Context, traceID string) (Trace, error) {
 		}
 	}
 	if len(spans) == 0 {
-		return Trace{}, InvalidInput("trace %s has no spans from known services", traceID)
+		return Trace{}, &Error{Code: ErrNotFound, Message: fmt.Sprintf("trace %s has no spans from known services", traceID)}
 	}
 
 	sort.Slice(spans, func(i, j int) bool {

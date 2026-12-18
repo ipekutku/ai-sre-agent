@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,7 +17,31 @@ import (
 	"github.com/ipekutku/ai-sre-agent/internal/llm"
 	"github.com/ipekutku/ai-sre-agent/internal/runner"
 	"github.com/ipekutku/ai-sre-agent/internal/scenarios"
+	"github.com/ipekutku/ai-sre-agent/internal/tools"
 )
+
+func TestRegisteredEvidenceTools(t *testing.T) {
+	const url = "http://localhost:8080"
+	o := options{checkoutURL: url, inventoryURL: url, prometheusURL: url, tempoURL: url, lokiURL: url}
+	available, err := investigationTools(o, runnerHTTPClient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry, err := tools.NewRegistry(slog.New(slog.NewTextHandler(io.Discard, nil)), o.toolOptions(), available...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, def := range registry.Definitions() {
+		names = append(names, def.Name)
+	}
+	want := diagnosis.EvidenceTools()
+	slices.Sort(names)
+	slices.Sort(want)
+	if !slices.Equal(names, want) {
+		t.Errorf("registered tools = %v, evidence tools = %v", names, want)
+	}
+}
 
 func TestWriteDetailsIncludesInvestigationCounters(t *testing.T) {
 	var out bytes.Buffer
@@ -45,7 +72,7 @@ func TestWriteDetailsPrintsDiagnosis(t *testing.T) {
 				Diagnosis: diagnosis.Diagnosis{
 					RootCause:          diagnosis.RootCause{Code: code, Summary: "inventory-api is slow"},
 					Confidence:         0.9,
-					Evidence:           []diagnosis.Evidence{{Source: "prometheus", Observation: "inventory latency is elevated"}},
+					Evidence:           []diagnosis.Evidence{{Source: "prometheus", Observation: "inventory latency is elevated", Tool: "query_metrics", Claim: diagnosis.Claim{Service: diagnosis.InventoryService, Signal: diagnosis.ServerLatency, Finding: diagnosis.Elevated}, Citation: diagnosis.Citation{ToolCallSeq: 1, ItemIndex: new(0), SampleIndex: new(0)}}},
 					RecommendedActions: []string{"Inspect inventory-api", "Check recent deployments"},
 				},
 			}
@@ -67,7 +94,7 @@ func TestWriteDetailsPrintsDiagnosis(t *testing.T) {
 			}
 			for _, want := range []string{
 				"Diagnosis (confidence 0.90):\n  inventory-api is slow\n",
-				"Evidence:\n  - [prometheus] inventory latency is elevated\n",
+				"Evidence:\n  - [prometheus, call 1] inventory latency is elevated\n",
 				"Recommended actions:\n  - Inspect inventory-api\n  - Check recent deployments\n",
 			} {
 				if !strings.Contains(out.String(), want) {
@@ -83,7 +110,7 @@ func TestReportOutcomes(t *testing.T) {
 	gt := evaluation.GroundTruth{ExpectedRootCause: evaluation.ExpectedRootCause{Code: "INVENTORY_DOWNSTREAM_LATENCY"}}
 	valid := diagnosis.Diagnosis{
 		IncidentID: "inc-001", RootCause: diagnosis.RootCause{Code: gt.ExpectedRootCause.Code, Summary: "slow dependency"},
-		Confidence: 0.9, Evidence: []diagnosis.Evidence{{Source: "prometheus", Observation: "elevated latency"}},
+		Confidence: 0.9, Evidence: []diagnosis.Evidence{{Source: "prometheus", Observation: "elevated latency", Tool: "query_metrics", Claim: diagnosis.Claim{Service: diagnosis.InventoryService, Signal: diagnosis.ServerLatency, Finding: diagnosis.Elevated}, Citation: diagnosis.Citation{ToolCallSeq: 1, ItemIndex: new(0), SampleIndex: new(0)}}},
 	}
 	cleanupErr := errors.New("cleanup failed")
 	for _, tc := range []struct {

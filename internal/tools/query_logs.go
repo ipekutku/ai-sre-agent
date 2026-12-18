@@ -48,6 +48,7 @@ var logAttributes = map[string]bool{
 	"sku":               true,
 	"exception_message": true,
 	"exception_type":    true,
+	"error_kind":        true,
 }
 
 // QueryLogs is the query_logs tool: structured, read-only log searches
@@ -85,7 +86,8 @@ func (*QueryLogs) Name() string { return "query_logs" }
 func (q *QueryLogs) Description() string {
 	return `Search recent application logs. Each service writes one "request" entry per HTTP request it
 handles (method, route, status, duration_ms; logged at error severity for 5xx responses) and an entry
-for each error it handles, with the error text in exception_message.
+for each error it handles, with the error text in exception_message. Dependency deadline failures
+carry error_kind="timeout" in attributes.
 
 All filters are optional and combined with AND. Without "service", every known service is searched.
 "trace_id" and "request_id" find the entries logged while handling one request, in every service it

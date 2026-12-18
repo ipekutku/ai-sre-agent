@@ -191,7 +191,7 @@ func newTestRunner(t *testing.T, env *fakeEnvironment) (*Runner, scenarios.Scena
 			StopReason: llm.StopToolUse, Model: "test-model",
 			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.Block{{
 				Type: llm.BlockToolUse, ToolUseID: "submit", ToolName: "submit_diagnosis",
-				ToolInput: json.RawMessage(`{"root_cause":{"code":"INVENTORY_DOWNSTREAM_LATENCY","summary":"slow dependency"},"confidence":0.9,"evidence":[{"source":"prometheus","observation":"elevated latency"}],"recommended_actions":[]}`),
+				ToolInput: json.RawMessage(`{"root_cause":{"code":"INVENTORY_DOWNSTREAM_LATENCY","summary":"slow dependency"},"confidence":0.9,"evidence":[{"source":"prometheus","tool":"query_metrics","service":"inventory-api","signal":"server_latency","finding":"elevated","citation":{"tool_call_seq":1,"item_index":0,"sample_index":0},"observation":"elevated latency"}],"recommended_actions":[]}`),
 			}}},
 		}, nil
 	})
@@ -217,6 +217,9 @@ func TestRunLifecycle(t *testing.T) {
 	}
 	if record.Traffic != (scenarios.TrafficStats{OK: 12, Failed: 3}) {
 		t.Errorf("traffic = %+v", record.Traffic)
+	}
+	if record.FaultAppliedAt.IsZero() || record.FaultAppliedAt.Location() != time.UTC || record.FaultAppliedAt.After(time.Now()) {
+		t.Errorf("fault applied time = %v", record.FaultAppliedAt)
 	}
 	tm := record.Timings
 	for name, duration := range map[string]time.Duration{
@@ -268,6 +271,10 @@ func TestRunRestoresAfterFailures(t *testing.T) {
 			}
 			if stage == "trigger" && record.TriggerValue != 0 {
 				t.Errorf("failed trigger value = %v, want 0", record.TriggerValue)
+			}
+			faultApplied := stage == "trigger" || stage == "traces" || stage == "logs" || stage == "investigate"
+			if faultApplied == record.FaultAppliedAt.IsZero() {
+				t.Errorf("stage %s: fault applied time = %v", stage, record.FaultAppliedAt)
 			}
 			failedStep := stage
 			if stage == "traces" || stage == "logs" {

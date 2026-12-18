@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ipekutku/ai-sre-agent/internal/diagnosis"
 	"github.com/ipekutku/ai-sre-agent/internal/incident"
 	"github.com/ipekutku/ai-sre-agent/internal/llm"
 	"github.com/ipekutku/ai-sre-agent/internal/tools"
@@ -27,7 +28,7 @@ var testIncident = incident.Incident{
 const validSubmission = `{
   "root_cause": {"code": "INVENTORY_DOWNSTREAM_LATENCY", "summary": "inventory-api is slow"},
   "confidence": 0.9,
-  "evidence": [{"source": "prometheus", "observation": "inventory-api p95 rose from 24ms to 988ms"}],
+  "evidence": [{"source": "prometheus", "tool":"query_metrics", "service":"inventory-api", "signal":"server_latency", "finding":"elevated", "citation":{"tool_call_seq":1,"item_index":0,"sample_index":0}, "observation": "inventory-api p95 rose from 24ms to 988ms"}],
   "recommended_actions": ["Investigate inventory-api"]
 }`
 
@@ -339,12 +340,19 @@ func TestInvestigateRejectsInvalidIncident(t *testing.T) {
 // The prompt and tool schema must offer every code and stay scenario-neutral.
 func TestPromptIsScenarioNeutral(t *testing.T) {
 	for _, banned := range []string{"inc-001", "800", "3000", "fault", "injected", "ground truth", "ground-truth"} {
-		if strings.Contains(strings.ToLower(systemPrompt), banned) {
-			t.Errorf("system prompt mentions %q", banned)
+		if strings.Contains(strings.ToLower(systemPrompt+string(submitTool.InputSchema)), banned) {
+			t.Errorf("model-facing instructions or schema mention %q", banned)
 		}
 	}
 	var schema struct {
 		Properties struct {
+			Evidence struct {
+				Items struct {
+					Properties map[string]struct {
+						Enum []string `json:"enum"`
+					} `json:"properties"`
+				} `json:"items"`
+			} `json:"evidence"`
 			RootCause struct {
 				Properties struct {
 					Code struct {
@@ -356,6 +364,14 @@ func TestPromptIsScenarioNeutral(t *testing.T) {
 	}
 	if err := json.Unmarshal(submitTool.InputSchema, &schema); err != nil {
 		t.Fatal(err)
+	}
+	for field, want := range map[string][]string{
+		"service": diagnosis.Services(), "signal": diagnosis.Signals(),
+		"finding": diagnosis.Findings(), "tool": diagnosis.EvidenceTools(),
+	} {
+		if got := schema.Properties.Evidence.Items.Properties[field].Enum; !reflect.DeepEqual(got, want) {
+			t.Errorf("evidence %s enum = %v, want %v", field, got, want)
+		}
 	}
 	if len(schema.Properties.RootCause.Properties.Code.Enum) != 8 {
 		t.Errorf("submit_diagnosis enum = %v, want all 8 codes", schema.Properties.RootCause.Properties.Code.Enum)

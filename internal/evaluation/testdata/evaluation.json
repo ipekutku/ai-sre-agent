@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "metadata": {
     "started_at": "2026-10-26T12:00:00Z",
     "git_sha": "fixture-commit",
@@ -78,6 +78,37 @@
         "expected_root_cause": "INVENTORY_DOWNSTREAM_LATENCY",
         "actual_root_cause": "INVENTORY_DOWNSTREAM_LATENCY",
         "valid_diagnosis": true,
+        "strict_pass": false,
+        "evidence": {
+          "items": 2,
+          "resolved": 1,
+          "correct": 1,
+          "required": 2,
+          "established": 1,
+          "contradictions": 0,
+          "provenance_coverage": 0.5,
+          "correctness": 0.5,
+          "completeness": 0.5,
+          "issues": [
+            {
+              "item_index": 1,
+              "tool_call_seq": 2,
+              "claim": {
+                "service": "inventory-api",
+                "signal": "server_latency",
+                "finding": "elevated"
+              },
+              "reason": "citation does not reference a successful recorded call"
+            }
+          ],
+          "missing": [
+            {
+              "service": "checkout-api",
+              "signal": "dependency_latency",
+              "finding": "elevated"
+            }
+          ]
+        },
         "duration_ms": 2000,
         "serving_models": [
           "served-z"
@@ -121,6 +152,8 @@
         "outcome": "budget_exhausted",
         "expected_root_cause": "INVENTORY_DOWNSTREAM_LATENCY",
         "valid_diagnosis": false,
+        "strict_pass": false,
+        "evidence": null,
         "duration_ms": 6000,
         "serving_models": [
           "served-a",
@@ -174,6 +207,23 @@
     "cleanup_failed": 0,
     "unattempted": 1,
     "correct": 1,
+    "strict_passes": 0,
+    "strict_pass_rate": 0,
+    "strict_pass_wilson_95": {
+      "lower": 0,
+      "upper": 0.6576197724933468
+    },
+    "evidence": {
+      "items": 2,
+      "resolved": 1,
+      "correct": 1,
+      "required": 2,
+      "established": 1,
+      "contradictions": 0,
+      "provenance_coverage": 0.5,
+      "correctness": 0.5,
+      "completeness": 0.5
+    },
     "valid_diagnoses": 1,
     "accuracy": 0.5,
     "accuracy_wilson_95": {
@@ -225,6 +275,23 @@
       "cleanup_failed": 0,
       "unattempted": 0,
       "correct": 1,
+      "strict_passes": 0,
+      "strict_pass_rate": 0,
+      "strict_pass_wilson_95": {
+        "lower": 0,
+        "upper": 0.6576197724933468
+      },
+      "evidence": {
+        "items": 2,
+        "resolved": 1,
+        "correct": 1,
+        "required": 2,
+        "established": 1,
+        "contradictions": 0,
+        "provenance_coverage": 0.5,
+        "correctness": 0.5,
+        "completeness": 0.5
+      },
       "valid_diagnoses": 1,
       "accuracy": 0.5,
       "accuracy_wilson_95": {
@@ -275,6 +342,20 @@
       "cleanup_failed": 0,
       "unattempted": 1,
       "correct": 0,
+      "strict_passes": 0,
+      "strict_pass_rate": null,
+      "strict_pass_wilson_95": null,
+      "evidence": {
+        "items": 0,
+        "resolved": 0,
+        "correct": 0,
+        "required": 0,
+        "established": 0,
+        "contradictions": 0,
+        "provenance_coverage": null,
+        "correctness": null,
+        "completeness": null
+      },
       "valid_diagnoses": 0,
       "accuracy": null,
       "accuracy_wilson_95": null,

@@ -200,7 +200,9 @@ func TestDecodeInput(t *testing.T) {
 	var v struct {
 		A string `json:"a"`
 	}
-	for _, in := range []string{`{"a":"x","b":1}`, `[1]`, `{"a":"x"}{}`, `nope`} {
+	for _, in := range []string{
+		`{"a":"x","b":1}`, `[1]`, `{"a":"x"}{}`, `{"a":"x"}}`, `{"a":"x"}]`, `nope`,
+	} {
 		if err := decodeInput(json.RawMessage(in), &v); err == nil {
 			t.Errorf("decodeInput(%s) succeeded, want invalid input", in)
 		} else {
@@ -209,6 +211,9 @@ func TestDecodeInput(t *testing.T) {
 				t.Errorf("decodeInput(%s) err = %v, want invalid_input", in, err)
 			}
 		}
+	}
+	if err := decodeInput(json.RawMessage("{\"a\":\"x\"} \n"), &v); err != nil {
+		t.Errorf("trailing whitespace rejected: %v", err)
 	}
 }
 

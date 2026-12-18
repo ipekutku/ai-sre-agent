@@ -54,6 +54,16 @@ Coverage columns can overlap. Cancelled runs are excluded from completed runs.
 
 Accuracy and investigation success use started investigations as the denominator.
 
+## Evidence
+
+| Scope | Provenance coverage | Correctness | Completeness | Contradictions | Strict passes | Strict pass rate | Wilson 95% |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Overall | 50.0% | 50.0% | 50.0% | 0 | 0 | 0.0% | 0.0%–65.8% |
+| latency | 50.0% | 50.0% | 50.0% | 0 | 0 | 0.0% | 0.0%–65.8% |
+| timeout\|&lt;test&gt; | n/a | n/a | n/a | 0 | 0 | n/a | n/a |
+
+Evidence percentages pool counts from valid diagnoses. Strict pass rate uses all started investigations.
+
 ## Work and latency
 
 | Scope | Tool calls (mean / median / max) | Failed tools | Duplicate calls | Invalid calls | Rejected diagnoses | LLM requests | LLM retries | Duration (median / p90 ms) |
@@ -74,8 +84,15 @@ Accuracy and investigation success use started investigations as the denominator
 
 With reset enabled, each trace ID is available only until the next reset.
 
-| Scenario | Run | Investigation | Actual | Expected | Lifecycle | Trace ID |
-| --- | --- | --- | --- | --- | --- | --- |
-| latency | 1 | correct | INVENTORY_DOWNSTREAM_LATENCY | INVENTORY_DOWNSTREAM_LATENCY | completed | n/a |
-| latency | 2 | budget_exhausted | n/a | INVENTORY_DOWNSTREAM_LATENCY | completed | n/a |
-| timeout\|&lt;test&gt; | 1 | n/a | n/a | n/a | setup failed | n/a |
+| Scenario | Run | Investigation | Actual | Expected | Provenance | Correctness | Completeness | Strict pass | Lifecycle | Trace ID |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| latency | 1 | correct | INVENTORY_DOWNSTREAM_LATENCY | INVENTORY_DOWNSTREAM_LATENCY | 50.0% | 50.0% | 50.0% | false | completed | n/a |
+| latency | 2 | budget_exhausted | n/a | INVENTORY_DOWNSTREAM_LATENCY | n/a | n/a | n/a | false | completed | n/a |
+| timeout\|&lt;test&gt; | 1 | n/a | n/a | n/a | n/a | n/a | n/a | n/a | setup failed | n/a |
+
+## Evidence issues
+
+| Scenario | Run | Evidence index | Call sequence | Claim | Reason |
+| --- | --- | --- | --- | --- | --- |
+| latency | 1 | 1 | 2 | inventory-api/server_latency/elevated | citation does not reference a successful recorded call |
+| latency | 1 | — | — | checkout-api/dependency_latency/elevated | required finding not established |

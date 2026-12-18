@@ -8,7 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ipekutku/ai-sre-agent/internal/agent"
 	"github.com/ipekutku/ai-sre-agent/internal/diagnosis"
+	"github.com/ipekutku/ai-sre-agent/internal/runner"
 	"github.com/ipekutku/ai-sre-agent/internal/scenarios"
 )
 
@@ -36,13 +38,13 @@ func correctDiagnosis() diagnosis.Diagnosis {
 		},
 		Confidence: 0.9,
 		Evidence: []diagnosis.Evidence{
-			{Source: "prometheus", Observation: "inventory-api p95 latency rose from ~25ms to ~990ms"},
+			{Source: "prometheus", Observation: "inventory-api p95 latency rose from ~25ms to ~990ms", Tool: "query_metrics", Claim: diagnosis.Claim{Service: diagnosis.InventoryService, Signal: diagnosis.ServerLatency, Finding: diagnosis.Elevated}, Citation: diagnosis.Citation{ToolCallSeq: 1, ItemIndex: new(0), SampleIndex: new(0)}},
 		},
 	}
 }
 
-// Every repository scenario needs a ground truth whose code the agent can
-// choose, and its incident must not contain that code.
+// Validate the full ground truth for every repository scenario, and ensure the
+// incident does not reveal the expected code.
 func TestLoadRepositoryGroundTruths(t *testing.T) {
 	root := filepath.Join("..", "..", "scenarios")
 	entries, err := os.ReadDir(root)
@@ -119,7 +121,7 @@ func TestEvaluate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := correctDiagnosis()
 			tt.mutate(&d)
-			r := Evaluate(s, gt, d)
+			r := Evaluate(s, gt, runner.RunRecord{Result: agent.Result{Diagnosis: d}})
 
 			if r.Pass != tt.wantPass || r.Actual != tt.wantActual || !strings.Contains(r.Reason, tt.wantReason) {
 				t.Errorf("result = %+v, want pass=%v actual=%q reason containing %q",
@@ -151,6 +153,15 @@ func TestWriteReport(t *testing.T) {
 			r:    Result{ScenarioID: "inventory-latency", Expected: "A", Reason: "invalid diagnosis: x"},
 			want: "Scenario: inventory-latency\n\nExpected:\nA\n\nActual:\n(none)\n\nResult:\nFAIL\n\nReason:\ninvalid diagnosis: x\n",
 		},
+		{
+			name: "missing requirement",
+			r: Result{ScenarioID: "inventory-latency", Expected: "A", Actual: "A", Pass: true, Evidence: &EvidenceScore{
+				Missing: []diagnosis.Claim{{Service: diagnosis.InventoryService, Signal: diagnosis.ServerLatency, Finding: diagnosis.Elevated}},
+			}},
+			want: "Scenario: inventory-latency\n\nExpected:\nA\n\nActual:\nA\n\nResult:\nPASS\n\nStrict pass: false\n" +
+				"Evidence: provenance n/a, correctness n/a, completeness n/a\n" +
+				"  evidence[—], call —, inventory-api/server_latency/elevated: required finding not established\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -166,7 +177,11 @@ func TestWriteReport(t *testing.T) {
 }
 
 func TestLoadGroundTruthWithHashUsesSourceBytes(t *testing.T) {
-	const source = "expected_root_cause:\n  code: INVENTORY_DOWNSTREAM_LATENCY\n"
+	const source = `expected_root_cause:
+  code: INVENTORY_DOWNSTREAM_LATENCY
+required_evidence:
+  - {service: inventory-api, signal: server_latency, finding: elevated, unit: seconds, threshold: 0.5}
+`
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, GroundTruthFileName), []byte(source), 0o644); err != nil {
 		t.Fatal(err)
@@ -191,6 +206,13 @@ func TestLoadGroundTruthRejects(t *testing.T) {
 		{"lowercase code", "expected_root_cause:\n  code: inventory latency\n", "UPPER_SNAKE_CASE"},
 		{"unknown field", "expected_root_cause:\n  code: X\nnotes: y\n", "field notes not found"},
 		{"code not in the list", "expected_root_cause:\n  code: DISK_FULL\n", "not in diagnosis.Codes"},
+		{"missing requirements", "expected_root_cause: {code: INVENTORY_ERRORS}\n", "required_evidence"},
+		{"unknown service", "expected_root_cause: {code: INVENTORY_ERRORS}\nrequired_evidence: [{service: other, signal: server_errors, finding: elevated, unit: ratio, threshold: 0.2}]\n", "unknown service"},
+		{"unknown signal", "expected_root_cause: {code: INVENTORY_ERRORS}\nrequired_evidence: [{service: inventory-api, signal: other, finding: elevated, unit: ratio, threshold: 0.2}]\n", "unknown signal"},
+		{"incompatible finding", "expected_root_cause: {code: INVENTORY_ERRORS}\nrequired_evidence: [{service: inventory-api, signal: server_errors, finding: unavailable, unit: ratio, threshold: 0.2}]\n", "incompatible"},
+		{"bad units", "expected_root_cause: {code: INVENTORY_ERRORS}\nrequired_evidence: [{service: inventory-api, signal: server_errors, finding: elevated, unit: seconds, threshold: 0.2}]\n", "unit must be"},
+		{"bad threshold", "expected_root_cause: {code: INVENTORY_ERRORS}\nrequired_evidence: [{service: inventory-api, signal: server_errors, finding: elevated, unit: ratio, threshold: 2}]\n", "threshold"},
+		{"no window for normal", "expected_root_cause: {code: INVENTORY_ERRORS}\nrequired_evidence: [{service: inventory-api, signal: server_errors, finding: normal, unit: ratio, threshold: 0.2}]\n", "normal_window_seconds"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

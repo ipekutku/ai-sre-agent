@@ -72,6 +72,7 @@ type RunRecord struct {
 	Incident             incident.Incident
 	Timings              Timings
 	TriggerValue         float64
+	FaultAppliedAt       time.Time
 	Traffic              scenarios.TrafficStats
 	Result               agent.Result
 	InvestigationStarted bool
@@ -236,6 +237,7 @@ func (r *Runner) applyFault(ctx context.Context, sc scenarios.Scenario, record *
 		if err := r.env.ApplyFault(ctx, sc.Fault); err != nil {
 			return fmt.Errorf("inject fault: %w", err)
 		}
+		record.FaultAppliedAt = time.Now().UTC()
 		return nil
 	})
 }
